@@ -20,7 +20,8 @@
 // A new epoch drops the place. The progress lines of a range begun past the place count from
 // there. Two checkpoints synced in one run, the place between them: the first leaves nothing to
 // scan, the second is scanned from the place on. A node that does not follow the chain gets no
-// pre-scan. PreScan::run() itself refuses a database without its last processed block.
+// pre-scan. PreScan::run() itself refuses a database without its last processed block. The
+// anchored root /v1.0/info caches dropped by a run that stores checkpoints, and only by one.
 
 require __DIR__ . '/bootstrap.php';
 
@@ -120,9 +121,13 @@ try {
     check($db->query('SELECT COUNT(*) FROM domains')->fetch_row()[0] === 0, 'nothing carried out');
 
     section('a run with nothing new: the place holds');
+    // The anchored root /v1.0/info caches (see ANCHORED_ROOT_CACHE_FILE).
+    $rootCache = $idx . '/resources/api_anchored_root_cache.txt';
+    file_put_contents($rootCache, str_repeat('0', 64));
     $log = $run();
     check($noError($log) && $place() === [1149, 1, $hash32('1149')], 'the same place');
     check($read === [1150], 'only the block with the command read again');
+    check(file_exists($rootCache), 'no checkpoint stored: the root /v1.0/info cached kept');
 
     section('the place at the end of the pre-scan: nothing read');
     $setNode(['tip' => 1249]);
@@ -156,9 +161,13 @@ try {
         'then on from there, up to the command once the node has it again');
 
     section('a checkpoint before the place: nothing to scan');
+    // The anchored root /v1.0/info cached before checkpoint 1 came: a root it would set the state the
+    // sync moves to against, for up to ANCHOR_CACHE_TTL_SEC.
+    file_put_contents($rootCache, str_repeat('0', 64));
     $anchor(1);
     $log = $run();
     check($noError($log), 'the run ends without an error');
+    check(!file_exists($rootCache), 'checkpoint 1 stored: the anchored root /v1.0/info cached dropped');
     check($param('last_processed_coin_block') === 1100 && $place() === [1149, 1100, $hash32('1149')],
         'checkpoint 1100 synced; the place holds on top of it');
     check(str_contains($log, 'No block to scan up to the checkpoint at block 1100: the pre-scan found no command in blocks 2 to 1149') &&

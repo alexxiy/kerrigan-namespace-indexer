@@ -79,6 +79,10 @@ const EVM_FINALITY_FALLBACK_CONFIRMATIONS = 30;
 // whole measurement exists to avoid - a node reporting itself synced while sitting well
 // behind, because both sides of the comparison were frozen at the same value.
 const ANCHOR_CACHE_TTL_SEC = 30;
+// Where /v1.0/info keeps that root. A sync run that stores checkpoints deletes it, so the next request
+// reads the contract again rather than set the state the sync moves to against the root from before
+// them, and report a node that has just caught up as behind, for up to ANCHOR_CACHE_TTL_SEC.
+const ANCHORED_ROOT_CACHE_FILE = __DIR__ . '/resources/api_anchored_root_cache.txt';
 
 // The refresh of that root in /v1.0/info. One request reads the contract while it holds the
 // lock, each of its two EVM calls limited to ANCHOR_RPC_TIMEOUT_SEC rather than the 30 s the sync

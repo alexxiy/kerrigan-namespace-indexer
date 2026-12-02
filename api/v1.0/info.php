@@ -138,7 +138,7 @@ $smt = new SparseMerkleTree($rocksDb);
 $out['indexer_smt_root'] = $smt->getRootHex();
 
 $infoLockFile = __DIR__ . '/../../resources/api_info.lock';
-$anchoredRootCacheFile = __DIR__ . '/../../resources/api_anchored_root_cache.txt';
+$anchoredRootCacheFile = ANCHORED_ROOT_CACHE_FILE;
 if (($out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile)) === null) {
     if (LockFileUtils::setLock($infoLockFile)) {
         // Measured against the root the CONTRACT currently attests to, not against the newest

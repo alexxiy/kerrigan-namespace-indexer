@@ -174,6 +174,9 @@ try {
         // Stored checkpoints past the ones held before: progress, so the lock shows
         // it (see SyncProgress). Discovery over a slow EVM endpoint can take a while.
         LockFileUtils::refreshLock($watchdogLockFile);
+        // The anchored root /v1.0/info cached is from before them: its next request reads the
+        // contract again (see ANCHORED_ROOT_CACHE_FILE). A file this run may not delete only ages out.
+        @unlink(ANCHORED_ROOT_CACHE_FILE);
     };
     try {
         // Pin every read below to one finalised height before the walk starts.
