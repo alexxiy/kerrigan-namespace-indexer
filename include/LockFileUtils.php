@@ -163,7 +163,7 @@ class LockFileUtils
     {
         $markerPath = $lockFilePath . '.reported';
         $marker = @file_get_contents($markerPath);
-        if (is_string($marker) && preg_match('/^(\d+) (\d+)$/', $marker, $m) === 1 &&
+        if (is_string($marker) && preg_match('/^(\d+) (\d+)$/D', $marker, $m) === 1 &&
             (int)$m[1] === $lockTime && time() - (int)$m[2] < $remindSec) {
             return false;
         }

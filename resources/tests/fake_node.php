@@ -19,7 +19,7 @@
 //   bad: "<method> <what the call log writes of its arg>" => {result} or {error: {code, message}},
 //   the answer to that call instead.
 // The hash of a block is that of "block <height>", with " <branch>" from `fork` on.
-// Used by epoch_gate_test.php and prescan_test.php.
+// Used by epoch_gate_test.php, prescan_test.php and node_lag_test.php.
 
 $dir = getenv('FAKENODE_DIR') ?: null;
 $state = $dir !== null ? json_decode((string)file_get_contents($dir . '/state.json'), true) : [];

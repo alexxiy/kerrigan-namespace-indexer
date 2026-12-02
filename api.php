@@ -18,8 +18,8 @@ try {
 
     // calling API method
     if (($reqCnt = count($uri)) >= 2 &&
-        preg_match('/^v\d+(?:\.\d+)?$/', $uri[0]) &&
-        preg_match('/^[a-zA-Z0-9_-]+$/', $uri[1]) &&
+        preg_match('/^v\d+(?:\.\d+)?$/D', $uri[0]) &&
+        preg_match('/^[a-zA-Z0-9_-]+$/D', $uri[1]) &&
         is_file($scriptPath = __DIR__ . '/api/' . $uri[0] . '/' . $uri[1] . '.php')
     ) {
         $db = new Database(false, DB_CONFIG_API);

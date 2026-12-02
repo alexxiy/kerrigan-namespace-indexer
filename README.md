@@ -167,7 +167,9 @@ Sample requests for every endpoint are kept as `.http` files in [`api/dev/`](api
 
 ## 🛠️ System Requirements
 
-* **PHP**: 8.5 (pinned in the Docker image and used in production) with `mysqli`, `sodium`, `bcmath` and `ctype`.
+* **PHP**: 8.5 or newer (8.5 is pinned in the Docker image and used in production; the tests also pass on 8.6)
+  with `mysqli`, `sodium`, `bcmath` and `ctype`. The code uses the pipe operator and `array_first()`/`array_last()`,
+  so 8.4 and older can't run it.
   `sodium` is compiled into the PHP 8.5 binary on Debian/Sury, so there is no separate `php8.5-sodium` package to install.
 * **Database**: **MySQL 8.0+** (9.7 LTS in the Docker image), with the `XA_RECOVER_ADMIN` privilege — the indexer inspects and resolves prepared XA transactions on startup.
   **MariaDB will not work.** The schema uses the `utf8mb4_0900_ai_ci` collation, which MariaDB does not implement, and `XA_RECOVER_ADMIN` is a MySQL privilege with no MariaDB equivalent. This is a hard incompatibility, not a preference.
@@ -274,7 +276,9 @@ replacing the container keeps the synced chain state.
 
 The first start creates the database, its user and tables, seeds the EVM endpoints and
 initialises the indexer. Whether that is done is read from the database on every start, so a
-first start cut short is finished by the next one. MySQL's `root` logs in only as the
+first start cut short is finished by the next one. The API connects as a user of its own that
+may only read (`GRANT SELECT`), set up on every start, a volume made before it included, so a
+fault in the API can change nothing in the database. MySQL's `root` logs in only as the
 container's root user (`auth_socket`), never from PHP, and the logs show an EVM endpoint by its
 scheme and host only, so a paid endpoint's API key stays out of them.
 

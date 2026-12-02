@@ -37,7 +37,7 @@ function getAnchoredRoot(string $fileName): ?string
 
     $root = file_get_contents($fileName);
 
-    return ($root !== false && preg_match('/^[0-9a-f]{64}$/', $root) === 1) ? $root : null;
+    return ($root !== false && preg_match('/^[0-9a-f]{64}$/D', $root) === 1) ? $root : null;
 }
 
 /**

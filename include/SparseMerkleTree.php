@@ -94,17 +94,26 @@ class SparseMerkleTree
      * snapshot where the daemon can (see RustRocksDBProxy::smtProofs()). Each keeps its own root
      * all the same: an older daemon, or a list longer than one request, can give different ones.
      *
+     * In hex, as the API serves them: the root and each sibling straight from the daemon's bytes.
+     * They used to come as the prover's arrays of integers, which /v1.0/resolve packed back into
+     * bytes to turn into hex, about 14 times the work of this (a 500-name lookup on PHP 8.6). The
+     * terminal keeps the prover's shape (see terminalToJson()).
+     *
      * @param string[] $domains
-     * @return list<array{root:int[], proof:array{depth:int, siblings:int[][], terminal:string|array}}>
+     * @return list<array{root:string, proof:array{depth:int, siblings:string[], terminal:string|array}}>
      * @throws RustRocksDBProxyException
      */
-    public function getProofsWithRoot(array $domains): array
+    public function getHexProofsWithRoot(array $domains): array
     {
         $out = [];
         foreach ($this->db->smtProofs($domains) as $result) {
             $out[] = [
-                'root' => self::toBytes($result['root']),
-                'proof' => self::proofToJson($result['proof']),
+                'root' => bin2hex($result['root']),
+                'proof' => [
+                    'depth' => $result['proof']['depth'],
+                    'siblings' => array_map(bin2hex(...), $result['proof']['siblings']),
+                    'terminal' => self::terminalToJson($result['proof']['terminal']),
+                ],
             ];
         }
 
@@ -125,8 +134,25 @@ class SparseMerkleTree
      */
     private static function proofToJson(array $proof): array
     {
-        $terminal = $proof['terminal'];
+        return [
+            'depth' => $proof['depth'],
+            // A first-class callable, not a closure around it: PHP 8.6 compiles array_map() with
+            // one into a plain loop.
+            'siblings' => array_map(self::toBytes(...), $proof['siblings']),
+            'terminal' => self::terminalToJson($proof['terminal']),
+        ];
+    }
 
+    /**
+     * A decoded proof's terminal in the prover's shape, which the API serves too: `"Occupied"` or
+     * `"Vacant"` as it is, and `{"Blocked":{"record":{...}}}` with the record's pubkey as an array
+     * of integers.
+     *
+     * @param string|array $terminal as RustRocksDBProxy decodes it
+     * @return string|array
+     */
+    private static function terminalToJson(string|array $terminal): string|array
+    {
         if (is_array($terminal)) {
             $record = $terminal['Blocked']['record'];
             $terminal = [
@@ -142,14 +168,7 @@ class SparseMerkleTree
             ];
         }
 
-        return [
-            'depth' => $proof['depth'],
-            'siblings' => array_map(
-                static fn(string $sibling): array => self::toBytes($sibling),
-                $proof['siblings']
-            ),
-            'terminal' => $terminal,
-        ];
+        return $terminal;
     }
 
     /**

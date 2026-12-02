@@ -7,12 +7,22 @@
 // checkUncommitedXATX() to settle on the next run - where it was answered true, and the sync went
 // on to write behind those locks.
 //
+// Then checkUncommitedXATX() itself, on transactions left PREPARED: committed when the tree has
+// moved on from the root the transaction is named by (the tree committed, MySQL did not), rolled
+// back when it has not (neither did); only those of its own type; two of them a FATAL error, with
+// neither touched.
+//
 // Every warning fails the test. Run on a throwaway database only (run.sh's): it kills its own
 // connections.
 
 require __DIR__ . '/bootstrap.php';
+require BASE . '/include/functions.php';
 
 use Indexer\Database;
+use Indexer\SparseMerkleTree;
+
+// logEvent() writes the debug logs too.
+const DEBUG = true;
 
 set_error_handler(static function (int $no, string $str, string $file, int $line): never {
     throw new ErrorException($str, 0, $no, $file, $line);
@@ -112,5 +122,86 @@ check($quiet(static fn() => $db->xaTXFinalize(skipCommit: true) === true && $db-
     'nothing to finalize: answered true, with no error thrown');
 check($prepared() === [], 'nothing PREPARED: a transaction not prepared ends with its connection');
 check($quiet(static fn() => $db->xaTXStart(['root-f', 'xatest']) === true && $db->xaTXFinalize() === true), 'the next one runs');
+
+// A tree at the root given: getRootHex() is all checkUncommitedXATX() asks of it.
+$tree = static fn(string $root): SparseMerkleTree => new class($root) extends SparseMerkleTree {
+    public function __construct(private readonly string $root)
+    {
+    }
+
+    public function getRootHex(): string
+    {
+        return $this->root;
+    }
+};
+// A sync's transaction left PREPARED by a run that died before its COMMIT: named by the tree's
+// root before it ($root) and its type, writing $param = 1.
+$leave = static function (string $root, string $type, string $param) use ($connectionOf, $kill): void {
+    $db = new Database();
+    $db->xaTXStart([$root, $type]);
+    $id = $connectionOf($db);
+    $db->query("INSERT INTO `params` (`param`, `value`) VALUES ('$param', 1)");
+    $db->xaTXFinalize(skipCommit: true);
+    $kill($id);
+};
+$logFile = WORKLOGS_PATH . '/' . PROJECT_NAME . '-xatest.debug.log';
+$logged = static function () use ($logFile): string {
+    clearstatcache();
+    if (!is_file($logFile)) {
+        return '';
+    }
+    $log = (string)file_get_contents($logFile);
+    unlink($logFile);
+    return $log;
+};
+$db = new Database();
+
+section('checkUncommitedXATX(): nothing PREPARED');
+check(checkUncommitedXATX('indexer', $db, $tree('root-g'), 'xatest.debug') === false && $logged() === '',
+    'answered false, nothing logged');
+
+section('checkUncommitedXATX(): the tree still at the root the transaction is named by');
+$leave('root-g', 'indexer', 'xa_g');
+check($prepared() === [['root-g', PROJECT_NAME . '-indexer']], 'left PREPARED');
+check(checkUncommitedXATX('indexer', $db, $tree('root-g'), 'xatest.debug') === false, 'answered false: nothing committed');
+$log = $logged();
+check($prepared() === [] && $value('xa_g') === null, 'rolled back: neither the tree nor MySQL has the run\'s writes');
+check(str_contains($log, 'Found uncommited TX (root-g,' . PROJECT_NAME . '-indexer), checking...') &&
+    str_contains($log, 'New data from last uncommited TX has been reverted'), 'logged: ' . str_replace("\n", ' | ', trim($log)));
+
+section('checkUncommitedXATX(): the tree moved on from it');
+$leave('root-h', 'indexer', 'xa_h');
+check(checkUncommitedXATX('indexer', $db, $tree('root-i'), 'xatest.debug') === true, 'answered true: committed');
+$log = $logged();
+check($prepared() === [] && $value('xa_h') === 1, 'committed: MySQL has the writes the tree already has');
+check(str_contains($log, 'New data from last uncommited TX has been commited'), 'logged: ' . str_replace("\n", ' | ', trim($log)));
+
+section('checkUncommitedXATX(): only the transactions of its own type');
+// As the registrar's batchProcessor names its own: batchPending_<start block>.
+$leave('root-j', 'batchPending_901', 'xa_j');
+check(checkUncommitedXATX('indexer', $db, $tree('root-k'), 'xatest.debug') === false &&
+    checkUncommitedXATX('batch', $db, $tree('root-k'), 'xatest.debug') === false &&
+    $prepared() === [['root-j', PROJECT_NAME . '-batchPending_901']], 'not the indexer\'s, nor of a type it only begins with');
+check(checkUncommitedXATX('batchPending', $db, $tree('root-k'), 'xatest.debug') === true && $prepared() === [] &&
+    $value('xa_j') === 1, 'batchPending: found under its block, and committed');
+$logged();
+
+section('checkUncommitedXATX(): two of its type PREPARED');
+$leave('root-l', 'indexer', 'xa_l');
+$leave('root-m', 'indexer', 'xa_m');
+try {
+    checkUncommitedXATX('indexer', $db, $tree('root-n'), 'xatest.debug');
+    $e = null;
+} catch (RuntimeException $e) {
+}
+// In the order XA RECOVER lists them, which is none in particular.
+check(($e?->getCode() ?? null) === INT_EXC_FATAL && str_contains($e->getMessage(), 'There more than one uncommited XA transactions: ') &&
+    str_contains($e->getMessage(), "'root-l', '" . PROJECT_NAME . "-indexer'") &&
+    str_contains($e->getMessage(), "'root-m', '" . PROJECT_NAME . "-indexer'"), 'a FATAL error naming both: ' . ($e?->getMessage() ?? 'none'));
+check(count($prepared()) === 2 && $value('xa_l') === null && $value('xa_m') === null && $logged() === '',
+    'neither touched: a person decides');
+$m->query("XA ROLLBACK 'root-l', '" . PROJECT_NAME . "-indexer'");
+$m->query("XA ROLLBACK 'root-m', '" . PROJECT_NAME . "-indexer'");
+check($prepared() === [], 'rolled back by hand');
 
 done();

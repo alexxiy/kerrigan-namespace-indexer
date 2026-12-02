@@ -6,7 +6,7 @@
 //   (idx => 64 hex; default: idx 0 zeros, otherwise sha256 of the idx), heights (idx => the block
 //   of its checkpoint; default: 1000 + 100 * idx), batch mode: ok | reverse
 //   | unsupported | error1 | drop1 | badhex1 | http500 (every request, batch or not, answers HTTP
-//   500). Used by epoch_gate_test.php, api_test.php and prescan_test.php.
+//   500). Used by epoch_gate_test.php, api_test.php, prescan_test.php and evm_checkpoints_test.php.
 // Every HTTP request is logged to $FANCHOR_DIR/calls as one line: "single <fn> <block>" or
 // "batch <n> <fn,...> <blocks>".
 require getenv('FANCHOR_VENDOR') . '/autoload.php';

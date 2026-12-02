@@ -51,9 +51,13 @@ for net in mainnet testnet; do
 done
 run php "$HERE/evm_redact_test.php"
 run php "$HERE/telegram_redact_test.php"
+run php "$HERE/lock_test.php"
 fresh_db && run php "$HERE/db_test.php"
 # A log of its own: it kills its own connections, and the queries that then fail are logged on purpose.
 mkdir -p "$T/logs/xa" && fresh_db && run env TEST_LOGS="$T/logs/xa" php "$HERE/xa_test.php"
+# Logs of their own, which they read.
+mkdir -p "$T/logs/evm" && fresh_db && run env TEST_LOGS="$T/logs/evm" php "$HERE/evm_checkpoints_test.php"
+mkdir -p "$T/logs/node" && fresh_db && run env TEST_LOGS="$T/logs/node" php "$HERE/node_lag_test.php"
 fresh_db && run env TEST_TMP="$T" php "$HERE/epoch_gate_test.php"
 fresh_db && run env TEST_TMP="$T" php "$HERE/prescan_test.php"
 

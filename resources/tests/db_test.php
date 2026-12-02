@@ -6,7 +6,9 @@
 // the commands around it, with a stub node; BlockScanner's reads in JSON-RPC batches - how many
 // blocks each request reads, by the sizes the request before asked for, and the answers no batch
 // could give - the answers that stop a scan before a block, and its stops for the pre-scan: at the
-// first command, and at a time.
+// first command, and at a time. And what a failed query leaves in the error log: no endpoint's key;
+// with a log it cannot write, its false all the same. And Database's connection charset, and values
+// that are not UTF-8, which its query builders keep byte for byte.
 //
 // Two names sharing a whole tree path are not known to exist, so the collision is forged: at the end
 // `domain_key` is made a plain column and given another name's key. Run on a throwaway database
@@ -203,6 +205,30 @@ check($ins->doBulkInsert('marketplace', $many) === true && $q('SELECT COUNT(*) A
     sprintf('20000 rows in one statement (%.2f s)', microtime(true) - $t));
 $q('DELETE FROM marketplace');
 $ins->free();
+
+section('Database: utf8mb4 from mysqli_set_charset() alone, and values that are not UTF-8');
+$raw = new Database();
+$res = $raw->query('SELECT @@character_set_client AS client, @@character_set_connection AS connection, '
+    . '@@character_set_results AS results, @@collation_connection AS collation');
+$cs = $res instanceof mysqli_result ? $raw->fetchAssoc($res) : [];
+check([$cs['client'] ?? '', $cs['connection'] ?? '', $cs['results'] ?? ''] === ['utf8mb4', 'utf8mb4', 'utf8mb4'] &&
+    str_starts_with($cs['collation'] ?? '', 'utf8mb4_'), 'the connection is utf8mb4, with no SET NAMES of its own');
+// Each byte that is not UTF-8 went through mb_substr() in doUpdate(), processWhere() and IN lists,
+// which made it '?': a binary value no longer matched itself, and an update stored another one.
+$a = "\xC3(a";    // a lead byte with no continuation byte after it
+$b = "\xFF\xFEb"; // bytes UTF-8 never has
+check($raw->query('CREATE TEMPORARY TABLE bytes_kept (id INT PRIMARY KEY, v VARBINARY(8) NOT NULL)') === true &&
+    $raw->doBulkInsert('bytes_kept', [['id' => 1, 'v' => $a], ['id' => 2, 'v' => 'x']]) === true, 'two rows, one not UTF-8');
+$ids = static fn(array $where): array => array_column(
+    ($r = $raw->doSelect('bytes_kept', ['id'], $where, 'ORDER BY id')) instanceof mysqli_result ? $raw->fetchAssoc($r, true) : [],
+    'id'
+);
+check($ids(['v' => $a]) === [1], 'found by its bytes (processWhere())');
+check($ids(['v' => [$a, 'x']]) === [1, 2], 'found by its bytes in an IN list');
+check($raw->doUpdate('bytes_kept', ['v' => $b], ['v' => $a, 'id' => 1]) === true && $raw->affectedRows() === 1,
+    'updated where its bytes match (doUpdate())');
+check($ids(['v' => $b]) === [1] && $ids(['v' => $a]) === [], 'the new bytes stored as they are');
+$raw->free();
 
 section('the key the database generates is Protocol::treeKey()');
 $names = ['alice.krgn', 'bob.krgn', 'a.krgn', str_repeat('z', 59) . '.safe', 'x-y.private', '0.secure'];
@@ -492,5 +518,54 @@ $seen = [];
 check(array_column(BlockScanner::scan(new StubNode($long, [], $notOurs), 1000, 1119, static function (int $b) use (&$seen): void {
     $seen[] = $b;
 }, null, false, time() + 3600), 'tx_id') === ['bb01', 'bb04'] && $seen === range(1000, 1119), 'a time far off: the whole range');
+
+section('a failed query: the error log keeps no endpoint key');
+// A query on `rpc_list` names an EVM endpoint by its URL (Evm::setRpcUrl()), and Database logs a
+// failed query whole, with the string arguments of the stack.
+$log = WORKLOGS_PATH . '/error_db.log';
+clearstatcache();
+$size = is_file($log) ? filesize($log) : 0;
+$key = 'S3cretKey0123';
+check((new Database())->doUpdate(
+    'rpc_list',
+    ['no_such_column' => 1],
+    ['rpc_url' => 'https://login:' . $key . '@bsc.example.org/v1/' . $key . '?apikey=' . $key, 'chain_id' => 56]
+) === false, 'the query fails');
+$written = (string)file_get_contents($log, false, null, $size);
+check(str_contains($written, 'no_such_column') && str_contains($written, "'https://bsc.example.org'"),
+    'logged: the error and the endpoint\'s host');
+check(!str_contains($written, $key) && !str_contains($written, 'login'), 'not logged: the key and the login');
+// Cut back: run.sh shows what is left in the log as what no test meant to write.
+$fp = fopen($log, 'r+b');
+ftruncate($fp, $size);
+fclose($fp);
+
+section('a failed query, with an error log that cannot be written');
+// fopen() handed its false to fwrite() then: a TypeError in place of the false the caller checks,
+// which also skipped connect()'s retry. A directory where the log goes: not writable, even by root.
+clearstatcache();
+$aside = is_file($log) ? $log . '.aside' : null;
+if ($aside !== null) {
+    rename($log, $aside);
+}
+mkdir($log);
+$warnings = [];
+set_error_handler(static function (int $no, string $msg) use (&$warnings): bool {
+    $warnings[] = $msg;
+    return true;
+});
+try {
+    $answer = (new Database())->doUpdate('rpc_list', ['no_such_column' => 1], ['chain_id' => 56]);
+} catch (Throwable $e) {
+    $answer = $e::class . ': ' . $e->getMessage();
+}
+restore_error_handler();
+rmdir($log);
+if ($aside !== null) {
+    rename($aside, $log);
+}
+check($answer === false, 'the query gives false, as with a log');
+// PHP 8.6 leaves the path out of the message: "file_put_contents(): Failed to open stream: ...".
+check(count($warnings) === 1 && str_starts_with($warnings[0], 'file_put_contents('), 'the log not written: one warning');
 
 done();

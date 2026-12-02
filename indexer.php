@@ -166,7 +166,7 @@ try {
             throw new RuntimeException('Bulk insert to checkpoints', INT_EXC_DB);
         }
         logEvent(
-            count($insData) . ' checkpoint(s) committed, through idx ' . end($insData)['idx'],
+            count($insData) . ' checkpoint(s) committed, through idx ' . array_last($insData)['idx'],
             'EVM Checkpoints',
             'indexer.debug'
         );

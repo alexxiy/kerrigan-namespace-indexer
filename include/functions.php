@@ -279,7 +279,7 @@ function checkUncommitedXATX(string $type, Database $db, SparseMerkleTree $smt, 
             }
 
             logEvent(
-                'New data from last uncommited TX has been ' . ($txCommand === 'COMMIT' ? ' commited' : 'reverted'),
+                'New data from last uncommited TX has been ' . ($txCommand === 'COMMIT' ? 'commited' : 'reverted'),
                 'DB Consistency',
                 $logfileName
             );

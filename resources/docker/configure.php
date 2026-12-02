@@ -71,6 +71,27 @@ if ($expectedEpoch !== false && $expectedEpoch !== '') {
     }
 }
 
+// The API's user of its own, which may only read (made by entrypoint.sh on each start, with a
+// new password): see DB_CONFIG_API in config.php. Without it, the API uses DB_CONFIG.
+$apiUser = (string)getenv('DB_API_USER');
+$apiPassword = (string)getenv('DB_API_PASSWORD');
+if ($apiUser !== '' && $apiPassword !== '') {
+    foreach (['DB_API_USER' => $apiUser, 'DB_API_PASSWORD' => $apiPassword] as $name => $value) {
+        if (preg_match('/[\x00-\x1f\x7f]/', $value) === 1) {
+            echo "Error: $name holds a control character\n";
+            exit(1);
+        }
+    }
+    $content = rtrim($content, "\n") . "\n\n" .
+        "// The API's user of its own, which may only read (written by configure.php).\n" .
+        "const DB_CONFIG_API = [\n" .
+        "    'host' => DB_CONFIG['host'],\n" .
+        "    'user' => '" . addcslashes($apiUser, "'\\") . "',\n" .
+        "    'pass' => '" . addcslashes($apiPassword, "'\\") . "',\n" .
+        "    'db_name' => DB_CONFIG['db_name'],\n" .
+        "];\n";
+}
+
 if (file_put_contents($outputPath, $content) === false) {
     echo "Error: Failed to write config to $outputPath\n";
     exit(1);

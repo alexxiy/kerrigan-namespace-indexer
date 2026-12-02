@@ -22,6 +22,11 @@ EVM_CHAIN_ID="${EVM_CHAIN_ID:-56}"
 # characters, and the chain id to digits. Values in quotes go through sql_str() instead.
 [[ "$DB_NAME" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { log "FATAL: DB_NAME may hold only A-Z a-z 0-9 _ - (1-64 characters)"; exit 1; }
 [[ "$DB_USER" =~ ^[A-Za-z0-9_.-]{1,32}$ ]] || { log "FATAL: DB_USER may hold only A-Z a-z 0-9 _ . - (1-32 characters)"; exit 1; }
+# The API's user of its own, which may only read (DB_CONFIG_API, written by configure.php): a fault
+# in the API can then change nothing in the database. Named after DB_USER, as the config sample
+# has it, within MySQL's 32 characters.
+DB_API_USER="${DB_USER:0:28}_api"
+[ "$DB_API_USER" != "$DB_USER" ] || { log "FATAL: DB_USER may not be 32 characters ending in _api: the API's user is named so"; exit 1; }
 [[ "$EVM_CHAIN_ID" =~ ^[0-9]{1,10}$ ]] || { log "FATAL: EVM_CHAIN_ID must be a number"; exit 1; }
 
 # A value as a quoted SQL string literal: backslashes doubled (MySQL reads \ as an escape inside
@@ -77,6 +82,10 @@ if [ -z "${DB_PASSWORD:-}" ]; then
     fi
 fi
 export DB_PASSWORD
+# The API's user gets a password of its own, made anew on each start: only the config written
+# below holds it, and the user is given it below on each start (see DB_API_USER).
+DB_API_PASSWORD="$(head -c 256 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9' | cut -c1-32)"
+export DB_API_USER DB_API_PASSWORD
 
 # --- configuration ----------------------------------------------------------------------
 php /usr/local/lib/configure.php
@@ -203,6 +212,17 @@ fi
 mysql --protocol=socket -u root <<SQL
 ALTER USER IF EXISTS '${DB_USER}'@'127.0.0.1' IDENTIFIED BY $(sql_str "$DB_PASSWORD");
 ALTER USER IF EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY $(sql_str "$DB_PASSWORD");
+SQL
+
+# The API's user (see DB_API_USER), on every start: made for a database set up before it, given
+# the password the config holds now, and allowed to read this database, nothing more.
+mysql --protocol=socket -u root <<SQL
+CREATE USER IF NOT EXISTS '${DB_API_USER}'@'127.0.0.1' IDENTIFIED BY $(sql_str "$DB_API_PASSWORD");
+CREATE USER IF NOT EXISTS '${DB_API_USER}'@'localhost' IDENTIFIED BY $(sql_str "$DB_API_PASSWORD");
+ALTER USER '${DB_API_USER}'@'127.0.0.1' IDENTIFIED BY $(sql_str "$DB_API_PASSWORD");
+ALTER USER '${DB_API_USER}'@'localhost' IDENTIFIED BY $(sql_str "$DB_API_PASSWORD");
+GRANT SELECT ON \`${DB_NAME}\`.* TO '${DB_API_USER}'@'127.0.0.1';
+GRANT SELECT ON \`${DB_NAME}\`.* TO '${DB_API_USER}'@'localhost';
 SQL
 
 # Schema changes for a database created before them. The import above runs on the first start

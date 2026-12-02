@@ -8,7 +8,10 @@
 // given only when the two are of one state - the proofs' root is the root of the checkpoint the
 // rows were committed at. The sync commits the tree first and MySQL right after, so the tree ahead
 // of MySQL is what a lookup landing between the two commits sees; here it is held there, then
-// MySQL catches up. /v1.0/info: the anchored root it caches is written whole. The method is that
+// MySQL catches up; the proof it serves is the tree's, in hex. /v1.0/info: the anchored root it
+// caches is written whole, served for ANCHOR_CACHE_TTL_SEC and not past it, and read again when the
+// file holds no root; synced and checkpoints_behind against that root; the names counted once per
+// epoch and height; extended only for a JSON true. /v1.0/getRoot: the tree's root. The method is that
 // of the path as nginx matched it. /v1.0/checkpoints and /v1.0/history: a block height is an
 // integer or a string of digits, nothing else. The API connects as a user that may only read
 // (DB_CONFIG_API).
@@ -120,6 +123,12 @@ try {
         'alice.krgn at nonce 2, proved at the root of checkpoint 2');
     check($took < 0.2, 'at once');
     check($rr->smtVerify('alice.krgn', hex2bin($pk), address(0), 5, 2), 'the tree holds what the answer says');
+    // Taken to hex straight from the daemon's bytes (SparseMerkleTree::getHexProofsWithRoot()), no
+    // longer by way of arrays of integers.
+    $proof = $rr->smtProof('alice.krgn')['proof'];
+    check(($r['response']['merkle_proof'] ?? null) === array_map(bin2hex(...), $proof['siblings']) &&
+        ($r['response']['proof_depth'] ?? null) === $proof['depth'] &&
+        ($r['response']['proof_terminal'] ?? null) === $proof['terminal'], 'the proof is the tree\'s, in hex: siblings, depth, terminal');
 
     section('/v1.0/info: the anchored root cache');
     $db->query("INSERT INTO rpc_list (chain_id, rpc_url, issue_ts) VALUES (56, 'http://127.0.0.1:" . ANCHOR_PORT . "/', 1)");
@@ -129,6 +138,51 @@ try {
     check(($r['response']['anchored_smt_root'] ?? '') === hash('sha256', 'root1'), 'the root the anchor names');
     check(@file_get_contents($cache) === hash('sha256', 'root1') && glob($cache . '.*') === [],
         'cached whole, nothing left beside it');
+
+    section('/v1.0/info: synced or behind, the names counted once per state, extended');
+    // The anchor names the root of "root1": neither the tree's root nor the last checkpoint's.
+    check(($r['response']['indexer_smt_root'] ?? '') === $root2 && ($r['response']['indexer_synced'] ?? null) === false &&
+        ($r['response']['checkpoints_behind'] ?? null) === true, 'the tree at root2, the anchor elsewhere: not synced, checkpoints behind');
+    check(($r['response']['anchored_epoch'] ?? null) === 2 && ($r['response']['sync_stopped'] ?? null) === false,
+        'the reviewed epoch, the sync not stopped');
+    $countCache = $idx . '/resources/api_domains_count_cache.json';
+    check(($r['response']['domains_count'] ?? null) === 2 &&
+        json_decode((string)file_get_contents($countCache), true) === ['key' => '2:200', 'count' => 2],
+        'two names, the count cached for epoch 2 at block 200');
+    $db->query("INSERT INTO domains (domain_name, created_block_id, updated_block_id, created_ts, updated_ts, nonce)
+        VALUES ('carol.krgn', 200, 200, 1, 1, 1)");
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['domains_count'] ?? null) === 2, 'a row added at the same height: the count of that state, cached');
+    $height(201);
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['domains_count'] ?? null) === 3, 'another height: counted again');
+    $db->query("DELETE FROM domains WHERE domain_name = 'carol.krgn'");
+    $height(200);
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['domains_count'] ?? null) === 2, 'back at block 200: counted again, not the count of block 201');
+    file_put_contents($tmp . '/fanchor-api/state.json', json_encode(['tip' => 1, 'epoch' => 2, 'roots' => ['1' => $root2]]));
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['anchored_smt_root'] ?? '') === hash('sha256', 'root1'),
+        'the anchor moved on within ANCHOR_CACHE_TTL_SEC: the cached root');
+    touch($cache, time() - 30);
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && ($r['response']['indexer_synced'] ?? null) === true &&
+        ($r['response']['checkpoints_behind'] ?? null) === false, 'ANCHOR_CACHE_TTL_SEC later: read again; synced, no checkpoint behind');
+    file_put_contents($cache, str_repeat('z', 64));
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && file_get_contents($cache) === $root2,
+        'a cache file that holds no root: read again, and rewritten');
+    [$r] = $call('/v1.0/info', ['extended' => true]);
+    check(($r['response']['registrar_address'] ?? '') === 'ks1testincomewallet' &&
+        ($r['response']['registrar_viewing_key'] ?? '') === 'abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab', 'extended: the registrar\'s address and viewing key');
+    [$r] = $call('/v1.0/info', ['extended' => 1]);
+    check(isset($r['response']['indexer_smt_root']) && !isset($r['response']['registrar_address']), 'extended 1, not true: not extended');
+
+    section('/v1.0/getRoot');
+    [$r] = $call('/v1.0/getRoot');
+    check(($r['response'] ?? '') === $root2, 'the tree\'s root');
+    [$r] = $call('/v1.0/getRoot/x');
+    check(($r['error']['error_message'] ?? '') === 'Wrong API method', 'a path past it: no method');
 
     section('the method: of the path as nginx matches it to a location');
     [$r] = $call('//v9/v1.0/info');

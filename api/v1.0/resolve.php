@@ -162,12 +162,12 @@ for ($attempt = 1; ; $attempt++) {
     // that fails to verify against the root beside it. The whole list comes from one snapshot too,
     // in one round trip to rr-proxy where it took one per name; an rr-proxy too old for that is
     // asked name by name as before (see RustRocksDBProxy::smtProofs()).
-    $smtStates = $smt->getProofsWithRoot(array_column($dbData, 'domain_name'));
+    $smtStates = $smt->getHexProofsWithRoot(array_column($dbData, 'domain_name'));
 
     $stateRoot = resolveStateRoot($stateBlock, $db);
     $matched = true;
     foreach ($smtStates as $smtState) {
-        if (bin2hex(pack('C*', ...$smtState['root'])) !== $stateRoot) {
+        if ($smtState['root'] !== $stateRoot) {
             $matched = false;
             break;
         }
@@ -192,24 +192,21 @@ foreach ($dbData as $i => $oneDomain) {
     $index = array_key_last($out);
     $smtState = $smtStates[$i];
 
-    // Convert the raw bytes to a clean JSON array of Hex strings for the API.
+    // The proof comes as a clean JSON array of Hex strings for the API, made from the raw bytes
+    // (SparseMerkleTree::getHexProofsWithRoot()).
     //
     // The tree is compact now, so a proof is variable length and the sibling list
     // alone is no longer enough to verify one: a verifier also needs the depth and
     // the terminal kind. `merkle_proof` keeps its existing name and shape so current
     // consumers are unaffected, and the fields beside it carry the rest.
-    $hexProof = [];
-    foreach ($smtState['proof']['siblings'] as $siblingBytes) {
-        // Pack the bytes back into a string, then convert to hex
-        $hexProof[] = bin2hex(pack('C*', ...$siblingBytes));
-    }
+    //
     // The root the proof was built against, in every answer. It used to be left out whenever
     // `with_checkpoint` was asked for, on the grounds that the checkpoint carries it - but the
     // checkpoint can be null (see below), and the test for it read the raw input while the one
     // below read $request, so `"with_checkpoint": 1` returned neither.
     $out[$index] += [
-        'smt_root' => bin2hex(pack('C*', ...$smtState['root'])),
-        'merkle_proof' => $hexProof,
+        'smt_root' => $smtState['root'],
+        'merkle_proof' => $smtState['proof']['siblings'],
         'proof_depth' => $smtState['proof']['depth'],
         // "Occupied" or "Vacant", or {"Blocked":{"record":{…}}} when another domain
         // holds this slot in the compact tree.

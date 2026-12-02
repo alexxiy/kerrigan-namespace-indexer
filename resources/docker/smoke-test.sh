@@ -19,6 +19,7 @@
 #     www-data, the EVM endpoints seeded (one that is not an http(s) URL skipped), all services
 #     up, and the API answering from MySQL and rr-proxy;
 #   - MySQL's root: the container's root user only, not www-data;
+#   - the API's own database user (DB_CONFIG_API): it reads and may not write, on every start;
 #   - no log holds an EVM endpoint's key (path, query, login), the entrypoint's or the sync's;
 #   - nginx: CORS and nosniff headers on the API, a query string, a trailing slash and anything
 #     outside the API 404, list lookups answered 429 past their burst;
@@ -113,6 +114,34 @@ check_info() {
         ok "$1: /v1.0/info answers from MySQL and rr-proxy"
     else
         bad "$1: /v1.0/info answer: $body"
+    fi
+}
+
+# The API's own database user, as the generated config has it: not the sync's, able to read, and
+# refused a write.
+check_api_user() {
+    if in_ct php -r '
+        require "/opt/kerrigan-name-indexer/config.php";
+        mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+        $c = DB_CONFIG_API;
+        if ($c["user"] === DB_CONFIG["user"]) {
+            echo "the API uses the sync\x27s user ", $c["user"];
+            exit(1);
+        }
+        [$host, $port] = explode(":", $c["host"]);
+        $m = new mysqli($host, $c["user"], $c["pass"], $c["db_name"], (int)$port);
+        $m->query("SELECT COUNT(*) FROM params")->fetch_row();
+        try {
+            $m->query("DELETE FROM params WHERE param = \"smoke\"");
+            echo "the API\x27s user ", $c["user"], " may write";
+            exit(1);
+        } catch (mysqli_sql_exception $e) {
+            echo $e->getMessage();
+            exit(str_contains($e->getMessage(), "denied") ? 0 : 1);
+        }' >/dev/null; then
+        ok "$1: the API's database user reads and may not write"
+    else
+        bad "$1: the API's database user: $(in_ct php -r 'require "/opt/kerrigan-name-indexer/config.php"; echo DB_CONFIG_API["user"];' 2>&1)"
     fi
 }
 
@@ -217,6 +246,7 @@ else
     ok "www-data cannot log in as MySQL root"
 fi
 check_info "first start"
+check_api_user "first start"
 
 headers="$(in_ct curl -sS -o /dev/null -D - -X OPTIONS http://127.0.0.1/v1.0/info | tr -d '\r')"
 grep -q '^HTTP/1.1 204' <<<"$headers" && grep -qi '^X-Content-Type-Options: nosniff$' <<<"$headers" \
@@ -261,6 +291,7 @@ if wait_up; then
     logged 'applying the database password' && ! logged 'creating database and user' \
         && ok "password applied on a later start, no setup again" || bad "a later start's setup lines"
     check_info "changed password"
+    check_api_user "changed password"
     [ "$(in_ct cat /var/lib/mysql/.indexer_db_password)" = "$PASS2" ] \
         && ok "stored password updated" || bad "the stored password is not the new one"
     [ "$(in_ct stat -c %a /var/lib/mysql/.indexer_db_password)" = 600 ] \
@@ -278,6 +309,7 @@ if wait_up; then
     logged 'using the stored generated database password' \
         && ok "stored password used" || bad "no 'using the stored generated database password' in the log"
     check_info "stored password"
+    check_api_user "stored password"
 else
     bad "the services did not come up"
     "$ENGINE" logs "$NAME" 2>&1 | tail -40

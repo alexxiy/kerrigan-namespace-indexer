@@ -4,6 +4,7 @@ namespace Indexer;
 
 use Denpa\Bitcoin\Client as RpcClient;
 use Denpa\Bitcoin\Responses\BitcoindResponse;
+use Generator;
 use RuntimeException;
 use Throwable;
 use TypeError;
@@ -24,6 +25,9 @@ use TypeError;
  * when they hold any. A range then costs a request or two for every BATCH_BLOCKS blocks instead of
  * two or more for every block, and over a node far away the time a scan takes is mostly the time
  * those requests travel. The blocks are still judged one at a time, in the order of the chain.
+ *
+ * blocks() is that reading alone, for a caller that judges the blocks by rules of its own: the
+ * registrar, which takes in the payments to it.
  */
 final class BlockScanner
 {
@@ -73,8 +77,132 @@ final class BlockScanner
         ?int $stopAt = null
     ): array {
         $newData = [];
+        foreach (self::blocks($rpc, $from, $to, $after, $stopAt) as $block => [$blockHash, $blockData, $views]) {
+            foreach ($blockData['tx'] as $oneBlockTx) {
+                // Kerrigan carries Sapling in special transactions (type 10,
+                // TRANSACTION_SAPLING); getblock shows their payload as `saplingTx`.
+                // Only one with shielded outputs can pay a command to INCOME_WALLET.
+                if (!self::hasShieldedOutputs($oneBlockTx)) {
+                    continue;
+                }
+
+                $view = $views[$oneBlockTx['txid']];
+                if ($view['error'] !== null) {
+                    // A Sapling transaction that pays this wallet nothing and spends none
+                    // of its notes: every other user's payment. "No such transaction..."
+                    // is NOT skipped: with -txindex (see assertNodeIsGood) a transaction
+                    // of a block is always found, so that one is an error.
+                    if ($view['error']['code'] === -5 &&
+                        $view['error']['message'] === 'The transaction has no Sapling spends or outputs this wallet can read') {
+                        continue;
+                    }
+                    throw new RuntimeException(
+                        'z_viewtransaction ' . $oneBlockTx['txid'] . ': ' . $view['error']['message'] .
+                        ' (' . $view['error']['code'] . ')'
+                    );
+                }
+                $saplingTxInfo = $view['result'];
+
+                if (!isset($saplingTxInfo['txid'])) {
+                    throw new RuntimeException('Failed to get info of shielded TX: ' . $oneBlockTx['txid']);
+                }
+                // Strict check: Should never happen, just in case
+                if ($saplingTxInfo['txid'] !== $oneBlockTx['txid']) {
+                    throw new RuntimeException(
+                        'Strange txid "' . $saplingTxInfo['txid'] . '" in shielded tx: ' . $oneBlockTx['txid']
+                    );
+                }
+
+                // Strict check: Should never happen, just in case. z_viewtransaction
+                // always lists `outputs`, empty when it could decrypt none of them.
+                if (!isset($saplingTxInfo['outputs']) || !is_array($saplingTxInfo['outputs'])) {
+                    throw new RuntimeException(
+                        'TX "' . $oneBlockTx['txid'] . '" have no outputs list',
+                        INT_EXC_FATAL
+                    );
+                }
+                // Only this wallet's own spends were readable: nothing paid to it
+                if ($saplingTxInfo['outputs'] === []) {
+                    continue;
+                }
+
+                // there can't be more than one command in the same tx: the first output
+                // carrying a well-formed one decides it, exactly as on the registrar
+                // (see Protocol::commandOutput)
+                if (($commandOutput = Protocol::commandOutput($saplingTxInfo['outputs'], $blockData['time'])) === null) {
+                    continue;
+                }
+                $txValue = $commandOutput['amount'];
+
+                // The full check, against the domain state this command meets. A refusal
+                // here does not send us on to the next output - see commandOutput().
+                if (($commandData = Protocol::parseCommand(
+                    $commandOutput['memo'],
+                    $txValue,
+                    $blockData['time']
+                )) === []) {
+                    continue;
+                }
+
+                // ignore TX with wrong coin amount
+                if (Protocol::paymentAmountValid($commandData, $txValue) === false) {
+                    Protocol::clearDomainState();
+                    continue;
+                }
+
+                $commandData['tx_id'] = $oneBlockTx['txid'];
+                $commandData['block_id'] = $block;
+                $commandData['block_time'] = $blockData['time'];
+
+                if ($untilCommand) {
+                    // Not carried out: the state stays as of the block before this one.
+                    Protocol::clearDomainState();
+                    return [$commandData];
+                }
+
+                Protocol::commitDomainState($commandData['domain_name']);
+                $newData[] = $commandData;
+            }
+
+            if ($scanned !== null) {
+                $scanned($block, $blockHash, $newData === []);
+            }
+        }
+
+        return $newData;
+    }
+
+    /**
+     * The blocks $from to $to as the node has them, read in batches (see the class comment) and given
+     * one at a time, in the order of the chain: each one the chain holds, with its transactions, and
+     * built on the one before it - block $from on $after, when that is given.
+     *
+     * The blocks of a request are given before the next request is made. One that is not as it
+     * should be - refused, not on the chain, built on another block - stops the reading: what
+     * stopped it is thrown once the blocks before it are given, and the caller reads the rest
+     * again, from the chain as it is then.
+     *
+     * @param RpcClient $rpc a node whose wallet holds INCOME_WALLET's viewing key
+     * @param int $from the first block to read
+     * @param int $to the last block to read
+     * @param string|null $after the hash of block $from - 1, when the caller has it
+     * @param int|null $stopAt a time() to stop at: once the blocks of a request are given at or past
+     *        it, no more are read. The blocks of the first request are always given
+     * @return Generator<int, array{0: string, 1: array, 2: array<string, array{result: mixed, error: ?array}>}>
+     *         block => [its hash, the block as getblock gives it at verbosity 2, txid => the node's
+     *         answer to viewshieldtransaction for each transaction of the block with shielded
+     *         outputs - and for those of the other blocks of its request]
+     * @throws RuntimeException
+     */
+    public static function blocks(
+        RpcClient $rpc,
+        int $from,
+        int $to,
+        ?string $after = null,
+        ?int $stopAt = null
+    ): Generator {
         if ($from > $to) {
-            return $newData;
+            return;
         }
         // The hash the next block has to be built on. The blocks are read in several requests, so a
         // reorganisation between two reads would otherwise give a range made of two branches.
@@ -104,7 +232,7 @@ final class BlockScanner
             ]);
 
             // The blocks of the batch as far as each is one the chain holds, built on the one before.
-            // What stopped them is thrown once the blocks before it are scanned: the next run reads
+            // What stopped them is thrown once the blocks before it are given: the next run reads
             // the rest again, from the chain as it is then.
             $blocks = [];
             $broken = null;
@@ -123,95 +251,7 @@ final class BlockScanner
             $views = self::shieldViews($rpc, $blocks);
 
             foreach ($blocks as $block => $blockData) {
-                foreach ($blockData['tx'] as $oneBlockTx) {
-                    // Kerrigan carries Sapling in special transactions (type 10,
-                    // TRANSACTION_SAPLING); getblock shows their payload as `saplingTx`.
-                    // Only one with shielded outputs can pay a command to INCOME_WALLET.
-                    if (!self::hasShieldedOutputs($oneBlockTx)) {
-                        continue;
-                    }
-
-                    $view = $views[$oneBlockTx['txid']];
-                    if ($view['error'] !== null) {
-                        // A Sapling transaction that pays this wallet nothing and spends none
-                        // of its notes: every other user's payment. "No such transaction..."
-                        // is NOT skipped: with -txindex (see assertNodeIsGood) a transaction
-                        // of a block is always found, so that one is an error.
-                        if ($view['error']['code'] === -5 &&
-                            $view['error']['message'] === 'The transaction has no Sapling spends or outputs this wallet can read') {
-                            continue;
-                        }
-                        throw new RuntimeException(
-                            'z_viewtransaction ' . $oneBlockTx['txid'] . ': ' . $view['error']['message'] .
-                            ' (' . $view['error']['code'] . ')'
-                        );
-                    }
-                    $saplingTxInfo = $view['result'];
-
-                    if (!isset($saplingTxInfo['txid'])) {
-                        throw new RuntimeException('Failed to get info of shielded TX: ' . $oneBlockTx['txid']);
-                    }
-                    // Strict check: Should never happen, just in case
-                    if ($saplingTxInfo['txid'] !== $oneBlockTx['txid']) {
-                        throw new RuntimeException(
-                            'Strange txid "' . $saplingTxInfo['txid'] . '" in shielded tx: ' . $oneBlockTx['txid']
-                        );
-                    }
-
-                    // Strict check: Should never happen, just in case. z_viewtransaction
-                    // always lists `outputs`, empty when it could decrypt none of them.
-                    if (!isset($saplingTxInfo['outputs']) || !is_array($saplingTxInfo['outputs'])) {
-                        throw new RuntimeException(
-                            'TX "' . $oneBlockTx['txid'] . '" have no outputs list',
-                            INT_EXC_FATAL
-                        );
-                    }
-                    // Only this wallet's own spends were readable: nothing paid to it
-                    if ($saplingTxInfo['outputs'] === []) {
-                        continue;
-                    }
-
-                    // there can't be more than one command in the same tx: the first output
-                    // carrying a well-formed one decides it, exactly as on the registrar
-                    // (see Protocol::commandOutput)
-                    if (($commandOutput = Protocol::commandOutput($saplingTxInfo['outputs'], $blockData['time'])) === null) {
-                        continue;
-                    }
-                    $txValue = $commandOutput['amount'];
-
-                    // The full check, against the domain state this command meets. A refusal
-                    // here does not send us on to the next output - see commandOutput().
-                    if (($commandData = Protocol::parseCommand(
-                        $commandOutput['memo'],
-                        $txValue,
-                        $blockData['time']
-                    )) === []) {
-                        continue;
-                    }
-
-                    // ignore TX with wrong coin amount
-                    if (Protocol::paymentAmountValid($commandData, $txValue) === false) {
-                        Protocol::clearDomainState();
-                        continue;
-                    }
-
-                    $commandData['tx_id'] = $oneBlockTx['txid'];
-                    $commandData['block_id'] = $block;
-                    $commandData['block_time'] = $blockData['time'];
-
-                    if ($untilCommand) {
-                        // Not carried out: the state stays as of the block before this one.
-                        Protocol::clearDomainState();
-                        return [$commandData];
-                    }
-
-                    Protocol::commitDomainState($commandData['domain_name']);
-                    $newData[] = $commandData;
-                }
-
-                if ($scanned !== null) {
-                    $scanned($block, $batch[$block], $newData === []);
-                }
+                yield $block => [$batch[$block], $blockData, $views];
             }
 
             if ($broken !== null) {
@@ -220,11 +260,9 @@ final class BlockScanner
             $sizes += self::blockSizes(array_slice($answers, count($batch), count($toSize)), array_keys($toSize));
             $hashes += self::blockHashes(array_slice($answers, count($batch) + count($toSize)), $nextFirst);
             if ($stopAt !== null && time() >= $stopAt) {
-                break;
+                return;
             }
         }
-
-        return $newData;
     }
 
     /**

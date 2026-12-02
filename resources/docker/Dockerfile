@@ -86,8 +86,10 @@ ARG RR_PROXY_REPO=https://github.com/alexxiy/kerrigan-namespace-rr-proxy
 # Debian trixie ships nginx 1.26.3; the current stable branch is 1.30.x and carries
 # security fixes not backported here. Pinned to an exact release rather than floating, so a
 # rebuild cannot silently cross into a new branch; a security release of the branch is taken
-# by raising it here (1.30.6 fixes five CVEs of 1.30.4).
-ARG NGINX_VERSION=1.30.6-1~trixie
+# by raising it here (1.30.6 fixes five CVEs of 1.30.4). 1.30.7 and 1.30.8 fix ones in what
+# this image's nginx does not use - HTTP/2, HTTP/3, TLS and its early data, alias, the resolver -
+# and are taken all the same.
+ARG NGINX_VERSION=1.30.8-1~trixie
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -181,9 +183,10 @@ COPY --from=vendor /build/vendor /opt/kerrigan-name-indexer/vendor
 RUN set -eux; \
     # cron silently ignores a crontab that is group- or world-writable.
     chmod 0644 /etc/cron.d/indexer-sync /etc/logrotate.d/indexer; \
-    # `cd` first: indexer.php requires ./vendor/autoload.php relatively, and cron runs
-    # with a different cwd. The systemd units in resources/contrib set WorkingDirectory=
-    # for the same reason, so this keeps the container consistent with them.
+    # `cd` first: the wrapper names indexer.php by a relative path, and cron runs with a
+    # different cwd (indexer.php itself loads what it needs by __DIR__). The systemd units in
+    # resources/contrib set WorkingDirectory= for the same reason, so this keeps the container
+    # consistent with them.
     printf '#!/bin/sh\ncd /opt/kerrigan-name-indexer || exit 1\nexec php indexer.php "$@"\n' > /usr/local/bin/indexer; \
     chmod 0755 /usr/local/bin/indexer; \
     mkdir -p /var/log/indexer /opt/rr-proxy/db /run/php /run/mysqld; \

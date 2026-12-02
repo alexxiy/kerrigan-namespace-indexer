@@ -77,14 +77,13 @@ class Database
                 MYSQLI_OPT_INT_AND_FLOAT_NATIVE,
                 1
             ) or throw new mysqli_sql_exception('mysqli_options returned false', 7777);
+            // Sends SET NAMES utf8mb4 itself (mysqlnd) and sets the charset real_escape_string()
+            // escapes for. The SET NAMES of its own that followed was one more round trip per
+            // connection, so per API request, for nothing.
             mysqli_set_charset(
                 $link,
                 'utf8mb4'
             ) or throw new mysqli_sql_exception('mysqli_set_charset returned false', 7777);
-            mysqli_query(
-                $link,
-                'SET NAMES utf8mb4'
-            ) or throw new mysqli_sql_exception('mysqli_query set names returned false', 7777);
 
             $this->dbLink = [
                 'link' => $link,
@@ -375,11 +374,10 @@ class Database
                 }
                 return ' ' . $value['sign'] . ' ' . $this->getQueryValue($value['value'], $ending);
             }
-            $result = ($compareSign === false ? '' : ' IN') . ' (';
-            foreach ($value as $oneVal) {
-                $result .= $this->getQueryValue($oneVal) . ',';
-            }
-            return mb_substr($result, 0, -1) . ')' . $ending;
+            // Joined rather than cut: mb_substr() took the last ',' off and rewrote each byte of a
+            // value that is not UTF-8 to '?' on the way.
+            return ($compareSign === false ? '' : ' IN') . ' (' .
+                implode(',', array_map($this->getQueryValue(...), $value)) . ')' . $ending;
         }
 
         return ($compareSign === false ? '' : ' = ') . '\'' . mysqli_real_escape_string($this->dbLink['link'], $value) . '\'' . $ending;
@@ -388,11 +386,13 @@ class Database
     private function processWhere(string &$q, array $where = []): void
     {
         if ($where !== []) {
-            $q .= ' WHERE ';
+            // The conditions joined, rather than the last ' AND' cut off the whole query with
+            // mb_substr(), which rewrote each byte of a value that is not UTF-8 to '?'.
+            $conditions = [];
             foreach ($where as $key => $value) {
-                $q .= ' `' . $key . '`' . $this->getQueryValue($value, ' AND', true);
+                $conditions[] = ' `' . $key . '`' . $this->getQueryValue($value, '', true);
             }
-            $q = mb_substr($q, 0, -3);
+            $q .= ' WHERE ' . implode(' AND', $conditions);
         }
     }
 
@@ -435,7 +435,9 @@ class Database
             return false;
         }
 
-        $q = 'INSERT ' . ($ignore ? 'IGNORE ':'') . 'INTO ' . $dbTable . ' (`' . implode('`,`', array_keys(current($data))) . '`) ';
+        // The first row's keys: array_first() reads it wherever the array's internal pointer is,
+        // where current() read the row the caller's pointer was on.
+        $q = 'INSERT ' . ($ignore ? 'IGNORE ':'') . 'INTO ' . $dbTable . ' (`' . implode('`,`', array_keys(array_first($data))) . '`) ';
 
         // The rows are collected and joined once: cutting a trailing comma off the growing VALUES
         // with mb_substr() after each row scanned all of it again, so a bulk insert of n rows (the
@@ -471,19 +473,19 @@ class Database
             return false;
         }
 
-        $q = 'UPDATE ' . ($ignore ? 'IGNORE ':'') . $dbTable . ' SET ';
-        $w = $where !== [] ? ' WHERE' : '';
-
+        // The parts joined, not cut: mb_substr() took the last ',' and ' AND' off, and rewrote each
+        // byte of a value that is not UTF-8 to '?' on the way.
+        $set = [];
         foreach ($data as $key => $value) {
-            $q .= '`' . $key . '` = ' . $this->getQueryValue($value, ',');
+            $set[] = '`' . $key . '` = ' . $this->getQueryValue($value);
         }
-
+        $conditions = [];
         foreach ($where as $key => $value) {
-            $w .= ' `' . $key . '`' . $this->getQueryValue($value, ' AND', true);
+            $conditions[] = ' `' . $key . '`' . $this->getQueryValue($value, '', true);
         }
 
-        $q = mb_substr($q, 0, -1);
-        $w = mb_substr($w, 0, -3);
+        $q = 'UPDATE ' . ($ignore ? 'IGNORE ':'') . $dbTable . ' SET ' . implode(',', $set);
+        $w = $conditions !== [] ? ' WHERE' . implode(' AND', $conditions) : '';
 
         if ($extra !== '') {
             $w .= ' ' . $extra;
@@ -517,7 +519,9 @@ class Database
         // One pass: a value put in is never searched again, so a value holding the name of another
         // placeholder stays as it is. Replaced one by one, it got that placeholder's value inside
         // its own quotes.
-        $q = strtr($q, array_map(fn($value) => $this->getQueryValue($value), $map));
+        // A first-class callable, not a closure around it: PHP 8.6 compiles array_map() with one
+        // into a plain loop.
+        $q = strtr($q, array_map($this->getQueryValue(...), $map));
 
         return $this->query($q, false);
     }
@@ -602,7 +606,9 @@ class Database
                 $strArgs .= ', ';
             }
 
-            $strArgs = mb_substr($strArgs, 0, -2);
+            // substr(): the ', ' cut is ASCII, and mb_substr() rewrote each byte of an argument that
+            // is not UTF-8 to '?'.
+            $strArgs = substr($strArgs, 0, -2);
             $output .= $strArgs . ')';
         }
 
@@ -610,16 +616,38 @@ class Database
             $output .= "\nError: " . $e->getMessage() . "\nError Code: " . $e->getCode() . "\nQuery: " . $q . "\n";
         }
 
-        return $output;
+        // A query on `rpc_list` names an EVM endpoint by its URL, in the query and in the string
+        // arguments of the stack, and so may the error's message: cut to scheme and host.
+        return self::redactUrls($output);
+    }
+
+    /**
+     * $text with each URL in it as scheme://host[:port] only.
+     *
+     * A paid endpoint carries its API key in the path or query of its URL, or a login before the
+     * host. dbDebug() logs a failed query whole, and EvmRpcException cuts its messages with this
+     * too: it is here, in the one class every part loads (the indexer, the registrar and its API),
+     * so an error log can always use it.
+     */
+    public static function redactUrls(string $text): string
+    {
+        return preg_replace(
+            '~\b([a-z][a-z0-9+.-]*://)(?:[^\s/?#@]*@)?([^\s/?#@`\'"<>()]+)[^\s`\'"<>()]*~i',
+            '$1$2',
+            $text
+        ) ?? $text;
     }
 
     private function dbErrorLog(string $str): void
     {
-        $fp = fopen(WORKLOGS_PATH . '/' . 'error_db.log', 'ab');
-        fwrite(
-            $fp,
-            "------" . date('Y-m-d H:i:s') . "------------------\n" . $str . "\n"
+        // One file_put_contents(), not fopen() and fwrite(): when the log could not be opened, the
+        // false of fopen() went on to fwrite() as a TypeError, which took the place of the database
+        // error being logged and skipped connect()'s retry. Now the log that can't be written is a
+        // warning, and the caller gets its false as before.
+        file_put_contents(
+            WORKLOGS_PATH . '/' . 'error_db.log',
+            "------" . date('Y-m-d H:i:s') . "------------------\n" . $str . "\n",
+            FILE_APPEND | LOCK_EX
         );
-        fclose($fp);
     }
 }

@@ -761,13 +761,9 @@ class EvmRpcException extends Exception
         parent::__construct(self::redactUrls($message), $code, $previous);
     }
 
-    /** $text with each URL in it as scheme://host[:port] only. */
+    /** $text with each URL in it as scheme://host[:port] only (see Database::redactUrls()). */
     public static function redactUrls(string $text): string
     {
-        return preg_replace(
-            '~\b([a-z][a-z0-9+.-]*://)(?:[^\s/?#@]*@)?([^\s/?#@`\'"<>()]+)[^\s`\'"<>()]*~i',
-            '$1$2',
-            $text
-        ) ?? $text;
+        return Database::redactUrls($text);
     }
 }
