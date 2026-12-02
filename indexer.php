@@ -8,6 +8,7 @@ use Indexer\Protocol;
 use Indexer\RustRocksDBProxy;
 use Indexer\SparseMerkleTree;
 use Indexer\LockFileUtils;
+use Indexer\PreScan;
 use Indexer\SyncProgress;
 use Denpa\Bitcoin\Client as RpcClient;
 use Denpa\Bitcoin\Exceptions\ClientException;
@@ -296,6 +297,12 @@ try {
         }
 
         if ($anchorOk && $stateEpoch !== EVM_NETWORK['expected_epoch']) {
+            // The commands of the blocks past the last checkpoint are judged by the rules of this
+            // epoch now. What was found of those blocks before - that none of them up to some
+            // block carries one - was found by the rules before, so they are scanned again
+            // (rescanFromCheckpoint()). Done before the epoch is saved, so one that fails here is
+            // done again by the next run.
+            $params[PARAM_LAST_PROCESSED_COIN_BLOCK] = rescanFromCheckpoint($db, $params[PARAM_LAST_PROCESSED_COIN_BLOCK]);
             setParams([PARAM_STATE_EPOCH => EVM_NETWORK['expected_epoch']], $db);
         }
 
@@ -456,6 +463,10 @@ try {
         // Saves the place inside long ranges without commands, and refreshes the lock while
         // the run gets further. See SyncProgress.
         $progress = new SyncProgress($watchdogLockFile, $db, $bcLastCheckpointBlockId);
+        // The place the pre-scan has reached past the last checkpoint (see PreScan): no block up to
+        // it carries a command. Read with the first range, once the node is known to hold it; false
+        // until then.
+        $preScanned = false;
         while ($bcSynced === false) {
             if (($qr = $db->doSelect(
                 'checkpoints',
@@ -491,14 +502,39 @@ try {
             }
             $smtOldRoot = $smt->getRootHex();
 
+            // The range starts past the place the pre-scan has reached, while that lies past the last
+            // checkpoint: no block up to it carries a command. A place at the checkpoint's block or
+            // past it leaves nothing to scan, and the root has to be the one the state already has.
+            if ($preScanned === false) {
+                $preScanned = PreScan::cursor($rpc, $db, $bcLastCheckpointBlockId, $nodeTip);
+            }
+            $scanFrom = $bcLastCheckpointBlockId + 1;
+            $scanAfter = null;
+            if ($preScanned !== null && $preScanned[0] > $bcLastCheckpointBlockId) {
+                $found = 'the pre-scan found no command in blocks ' . ($bcLastCheckpointBlockId + 1) . ' to ' . $preScanned[0];
+                if ($preScanned[0] < $lastCheckpoint['block_id']) {
+                    [$scanFrom, $scanAfter] = [$preScanned[0] + 1, $preScanned[1]];
+                    $progress->startsPast($preScanned[0]);
+                    logEvent('Scanning from block ' . $scanFrom . ': ' . $found, 'Blockchain sync', 'indexer.debug');
+                } else {
+                    $scanFrom = $lastCheckpoint['block_id'] + 1;
+                    logEvent(
+                        'No block to scan up to the checkpoint at block ' . $lastCheckpoint['block_id'] . ': ' . $found,
+                        'Blockchain sync',
+                        'indexer.debug'
+                    );
+                }
+            }
+
             // The commands the range carries out, each judged against the domain state it meets: the
             // state as of the block before the range, moved on by every command before it.
             $newData = BlockScanner::scan(
                 $rpc,
-                $bcLastCheckpointBlockId + 1,
+                $scanFrom,
                 $lastCheckpoint['block_id'],
                 static fn(int $block, string $blockHash, bool $noCommandYet) =>
-                    $progress->scanned($block, $lastCheckpoint['block_id'], $noCommandYet)
+                    $progress->scanned($block, $lastCheckpoint['block_id'], $noCommandYet),
+                $scanAfter
             );
 
             if ($db->xaTXStart([$smtOldRoot, 'indexer']) === false) {
@@ -645,7 +681,13 @@ try {
             }
 
             // update the latest processed block to the latest processed checkpoint
-            setParams([PARAM_LAST_PROCESSED_COIN_BLOCK => $lastCheckpoint['block_id']], $db);
+            $syncParams = [PARAM_LAST_PROCESSED_COIN_BLOCK => $lastCheckpoint['block_id']];
+            // A place of the pre-scan past the checkpoint: the range had no command, so the state is
+            // as it was, and the place holds on top of the new checkpoint too.
+            if ($preScanned !== null && $preScanned[0] > $lastCheckpoint['block_id']) {
+                $syncParams[PARAM_PRESCAN_BASE] = $lastCheckpoint['block_id'];
+            }
+            setParams($syncParams, $db);
 
             // Verify the SMT root BEFORE anything is committed.
             //
@@ -655,10 +697,26 @@ try {
             // last-processed marker had advanced past it — leaving the node to resume on
             // top of state it had itself proven wrong.
             if (($lastSMTRoot = $smt->getRootHex()) !== $lastCheckpoint['smt_root']) {
-                throw new RuntimeException(
-                    'SMT root verification failed. Expected: ' . $lastCheckpoint['smt_root'] . ', got: ' . $lastSMTRoot,
-                    INT_EXC_FATAL
-                );
+                $mismatch = 'SMT root verification failed. Expected: ' . $lastCheckpoint['smt_root'] . ', got: ' . $lastSMTRoot;
+                // A range not scanned whole from its checkpoint starts after blocks scanned before -
+                // by the pre-scan, or by an earlier run that saved its place (SyncProgress) - and
+                // what was found of them may not hold now: found by a release that refused a command
+                // this one takes, by a node whose wallet did not hold INCOME_WALLET's viewing key
+                // yet, or before a reorganisation the pre-scan's 32 bits of hash did not show. So
+                // the next run scans the range whole, from its checkpoint (rescanFromCheckpoint()),
+                // and the error is FATAL only when this run has done that already. Written once the
+                // range's XA transaction is gone: one not prepared yet ends with its connection,
+                // rolled back, and the rr-proxy batch with its own.
+                $db->free();
+                $rocksDb->disconnect();
+                $rangeStart = rescanFromCheckpoint($db, $bcLastCheckpointBlockId);
+                if ($scanFrom !== $rangeStart + 1) {
+                    throw new RuntimeException(
+                        $mismatch . '. The range was scanned from block ' . $scanFrom . ', not from its checkpoint at block ' .
+                        $rangeStart . ': the next run scans it whole'
+                    );
+                }
+                throw new RuntimeException($mismatch, INT_EXC_FATAL);
             }
 
             if ($db->xaTXFinalize(skipCommit: true) === false) {
@@ -678,6 +736,12 @@ try {
             $bcLastCheckpointBlockId = $lastCheckpoint['block_id'];
             $progress->committed($bcLastCheckpointBlockId);
         }
+    }
+
+    // Reads on past the last checkpoint, so the next one leaves little to scan (see PreScan). Not on
+    // a node that does not follow the chain: watchNodeLag() has told of it, and it waits for it.
+    if ($nodeLag === null) {
+        PreScan::run($rpc, $db, $watchdogLockFile);
     }
 
     // A run that ends without an error: a FATAL error told before is over (see fatalToBeTold()).

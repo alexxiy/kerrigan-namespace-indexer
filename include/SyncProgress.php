@@ -26,7 +26,13 @@ namespace Indexer;
  * starts. The sync loop resumes from any block: it takes the next checkpoint above it. Once a
  * command is found, the rest of the range is committed with its checkpoint, as before, and
  * the checkpoint's own block is never saved here: the cursor reaches a checkpoint only
- * through the verified commit.
+ * through the verified commit. A root check that fails takes the cursor back to the range's
+ * checkpoint (rescanFromCheckpoint()): what a run found may not hold for the next one.
+ *
+ * The pre-scan (PreScan) beats through prescanned(): the lock and the log as for a sync, but
+ * PARAM_LAST_PROCESSED_COIN_BLOCK is never moved there - the blocks it passes lie past the last
+ * checkpoint, and it keeps a place of its own. A range the sync starts past that place gives its
+ * rate from there (startsPast()).
  */
 final class SyncProgress
 {
@@ -40,7 +46,8 @@ final class SyncProgress
     /**
      * @param string $lockFilePath the sync lock this run holds
      * @param Database $db
-     * @param int $lastProcessedBlock PARAM_LAST_PROCESSED_COIN_BLOCK as the run found it
+     * @param int $lastProcessedBlock PARAM_LAST_PROCESSED_COIN_BLOCK as the run found it (for the
+     *        pre-scan: the block its place is at)
      */
     public function __construct(
         private readonly string $lockFilePath,
@@ -62,6 +69,49 @@ final class SyncProgress
      */
     public function scanned(int $block, int $checkpointBlock, bool $noCommandYet): void
     {
+        $this->beat($block, $checkpointBlock, 'Scanned', $noCommandYet && $block < $checkpointBlock);
+    }
+
+    /**
+     * Called each time the pre-scan has scanned up to $block: the lock and the log as scanned()
+     * keeps them. Nothing is saved here: the pre-scan saves its own place (see PreScan).
+     *
+     * @param int $block the last block scanned
+     * @param int $target the block the pre-scan is on its way to
+     * @return void
+     */
+    public function prescanned(int $block, int $target): void
+    {
+        $this->beat($block, $target, 'Pre-scanned', false);
+    }
+
+    /**
+     * Called when the sync starts a range past $block, which the pre-scan has scanned: the rate the
+     * log gives counts from here, only the blocks this run scans.
+     *
+     * @param int $block the place the pre-scan has reached
+     * @return void
+     */
+    public function startsPast(int $block): void
+    {
+        if ($block > $this->logBlock) {
+            $this->logBlock = $block;
+            $this->logTs = time();
+        }
+    }
+
+    /**
+     * What scanned() and prescanned() do, every SYNC_PROGRESS_SAVE_SEC: see the class comment.
+     *
+     * @param int $block the last block scanned
+     * @param int $towards the block the scan is on its way to
+     * @param string $what how the log names the scan
+     * @param bool $save whether $block may be saved as PARAM_LAST_PROCESSED_COIN_BLOCK
+     * @return void
+     * @throws \RuntimeException
+     */
+    private function beat(int $block, int $towards, string $what, bool $save): void
+    {
         $now = time();
         if ($now - $this->beatTs < SYNC_PROGRESS_SAVE_SEC) {
             return;
@@ -73,15 +123,15 @@ final class SyncProgress
         }
         $this->beatBlock = $block;
 
-        if ($noCommandYet && $block < $checkpointBlock) {
+        if ($save) {
             setParams([PARAM_LAST_PROCESSED_COIN_BLOCK => $block], $this->db);
         }
         LockFileUtils::refreshLock($this->lockFilePath);
 
         if ($now - $this->logTs >= SYNC_PROGRESS_LOG_SEC) {
             logEvent(
-                'Scanned through block ' . $block . ' of ' . $checkpointBlock . ' (' .
-                round(($block - $this->logBlock) / ($now - $this->logTs), 1) . ' blocks/s)',
+                $what . ' through block ' . $block . ' of ' . $towards . ' (' .
+                round(($block - $this->logBlock) / max(1, $now - $this->logTs), 1) . ' blocks/s)',
                 'Blockchain sync',
                 'indexer.debug'
             );

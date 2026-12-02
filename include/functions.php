@@ -1,6 +1,7 @@
 <?php declare(strict_types=1);
 
 use Indexer\Database;
+use Indexer\PreScan;
 use Indexer\RustRocksDBProxy;
 use Indexer\SparseMerkleTree;
 use Denpa\Bitcoin\Client as RpcClient;
@@ -185,6 +186,43 @@ function resetIndexerState(Database $db, RustRocksDBProxy $rocksDb): void
     if ($rocksDb->clear() === false) {
         throw new RuntimeException('Can\'t clean RocksDB database', INT_EXC_DB);
     }
+}
+
+/**
+ * Has the sync scan the range of the next checkpoint whole again, from the checkpoint before it:
+ * the place of the pre-scan is dropped (PreScan::drop()), and PARAM_LAST_PROCESSED_COIN_BLOCK, which
+ * a run may have moved on inside the range (see SyncProgress), goes back to that checkpoint's block.
+ *
+ * For when what was found of the blocks past the checkpoint - that none of them up to there carries
+ * a command - can no longer be trusted: the root check failed on a range not scanned whole from its
+ * checkpoint, or the rules changed (a new epoch).
+ *
+ * A FATAL root error makes every run scan the range whole again, until it is put right - as every
+ * run did before SyncProgress saved the place inside a range.
+ *
+ * @param Database $db not in an XA transaction: what is written here has to stay
+ * @param int $rangeFrom the block the range was scanned after, or any block of it before that: the
+ *        run's own saves (SyncProgress) may have moved PARAM_LAST_PROCESSED_COIN_BLOCK on since
+ * @return int the block of the checkpoint, PARAM_LAST_PROCESSED_COIN_BLOCK now
+ * @throws RuntimeException
+ */
+function rescanFromCheckpoint(Database $db, int $rangeFrom): int
+{
+    if (($qr = $db->doSelect(
+        'checkpoints',
+        ['block_id'],
+        ['block_id' => ['sign' => '<=', 'value' => $rangeFrom]],
+        'ORDER BY `block_id` DESC LIMIT 1'
+    )) === false) {
+        throw new RuntimeException('Can\'t query the checkpoint of the range', INT_EXC_DB);
+    }
+    // The genesis checkpoint is always there, at or below any block the sync has reached
+    $checkpointBlock = $qr->num_rows === 1 ? $qr->fetch_assoc()['block_id'] : $rangeFrom;
+
+    PreScan::drop($db);
+    setParams([PARAM_LAST_PROCESSED_COIN_BLOCK => $checkpointBlock], $db);
+
+    return $checkpointBlock;
 }
 
 /**

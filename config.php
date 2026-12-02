@@ -101,9 +101,14 @@ const INT_EXC_FATAL = -99;
 const SYNC_LOCK_STALE_SEC = 600;
 // How often a running sync saves its place and refreshes the lock when it has got further.
 // Well under SYNC_LOCK_STALE_SEC, so a run that keeps moving is never taken for a stalled one.
-const SYNC_PROGRESS_SAVE_SEC = 60;
+// The tests set their own, as for SYNC_PROGRESS_LOG_SEC.
+if (!defined('SYNC_PROGRESS_SAVE_SEC')) {
+    define('SYNC_PROGRESS_SAVE_SEC', 60);
+}
 // How often a running sync logs how far it has got (indexer.debug).
-const SYNC_PROGRESS_LOG_SEC = 300;
+if (!defined('SYNC_PROGRESS_LOG_SEC')) {
+    define('SYNC_PROGRESS_LOG_SEC', 300);
+}
 // A stall is reported once, then again every this many seconds for as long as it lasts.
 // So is a node that does not follow the chain (watchNodeLag()), and a FATAL error of the sync that
 // repeats (fatalToBeTold()).
@@ -123,6 +128,22 @@ const INDEXER_NODE_STALE_SEC = 1200;
 // block older than INDEXER_NODE_STALE_SEC - before the admin is told (watchNodeLag()). Long
 // enough for a restart of the node, or for peers it lost for a moment.
 const INDEXER_NODE_ALERT_SEC = 900;
+
+// How far behind the node's tip the pre-scan keeps when no ChainLock lets it go further (see
+// PreScan). Kerrigan Core sets no limit of its own on how deep the chain may be reorganised: a block
+// is final once a ChainLock covers it or a block after it, and the node refuses any chain that
+// leaves such a block out. The pre-scan goes up to the best ChainLock on the node's chain, or this
+// many blocks below the tip when that is further - ChainLocks switched off by spork, or the quorums
+// not signing - the same depth the registrar's NET_MAX_REORG_LIMIT watches forks within.
+const COIN_MAX_REORG_DEPTH = 100;
+// How long one sync run may pre-scan (see PreScan). A run catching up on a long stretch then hands
+// the lock back, and the next one takes a new checkpoint within minutes. It stops after the first
+// request to the node whose blocks are scanned past that time, and the blocks of the first one are
+// always scanned, so 0 makes one request a run - the first reads one block. A deployment's config
+// may set its own.
+if (!defined('PRESCAN_MAX_SEC')) {
+    define('PRESCAN_MAX_SEC', 240);
+}
 
 const INDEXER_DB_TABLES = ['checkpoints', 'domains', 'domains_history', 'params', 'marketplace'];
 
@@ -161,6 +182,14 @@ const PARAM_NODE_LAG_TOLD = 'node_lag_told';
 // first run that ends without an error.
 const PARAM_FATAL_TOLD_HASH = 'fatal_told_hash';
 const PARAM_FATAL_TOLD_TS = 'fatal_told_ts';
+// The place the pre-scan has reached past the last checkpoint (see PreScan): the block it has
+// scanned to, the last 32 bits of that block's hash (`value` holds an unsigned 32-bit integer),
+// and the PARAM_LAST_PROCESSED_COIN_BLOCK it was reached from - "no block up to here carries a
+// command" holds only for the state as of that block. Absent until the first pre-scan, and
+// removed when the node no longer has that block.
+const PARAM_PRESCAN_BLOCK = 'prescan_block';
+const PARAM_PRESCAN_HASH32 = 'prescan_hash32';
+const PARAM_PRESCAN_BASE = 'prescan_base';
 
 // The most items one page of an API list may hold (getParamCount()). Served to clients by the
 // registrar's getPaymentAddress, so they need not hardcode it.

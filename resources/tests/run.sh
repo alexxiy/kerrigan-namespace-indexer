@@ -55,6 +55,7 @@ fresh_db && run php "$HERE/db_test.php"
 # A log of its own: it kills its own connections, and the queries that then fail are logged on purpose.
 mkdir -p "$T/logs/xa" && fresh_db && run env TEST_LOGS="$T/logs/xa" php "$HERE/xa_test.php"
 fresh_db && run env TEST_TMP="$T" php "$HERE/epoch_gate_test.php"
+fresh_db && run env TEST_TMP="$T" php "$HERE/prescan_test.php"
 
 if [ -n "${RR_PROXY:-}" ]; then
     mkdir -p "$T/rr/db"
