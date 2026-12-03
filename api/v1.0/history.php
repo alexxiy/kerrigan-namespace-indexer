@@ -20,6 +20,11 @@ $request = [
 
 if (($raw = file_get_contents('php://input')) !== '') {
     $input = json_decode($raw, true, 4, JSON_THROW_ON_ERROR);
+    // The fields come in a JSON object. Any other body met array_key_exists() below as a
+    // TypeError: the same answer, but logged as an error of the API's own.
+    if (!is_array($input)) {
+        throw new RuntimeException(API_ERROR_WRONG_INCOMING_PARAM_VALUE, INT_EXC_API_ERROR);
+    }
 
     if (isset($input['order']) && in_array($input['order'], ['asc', 'desc'], true)) {
         $request['order'] = $input['order'];

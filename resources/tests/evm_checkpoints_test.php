@@ -6,7 +6,9 @@
 // zero root anywhere but at idx 0 (isUnwrittenSlot()) - its answers matched by id; an endpoint
 // that does not answer a batch as asked read one index at a time instead, with the same result,
 // and the fallback logged; one that answers nothing failing as an RPC fault. getCheckpointAt()
-// the same, one index. Every read at the block pinReadBlock() fixed.
+// the same, one index. A tipIndex, a checkpoint's height or a block number out of the range it can
+// have: an RPC fault (EvmRpcException, on which discovery rotates the endpoint), not a number.
+// Every read at the block pinReadBlock() fixed.
 
 require __DIR__ . '/bootstrap.php';
 require BASE . '/include/functions.php';
@@ -103,6 +105,44 @@ try {
         check(str_starts_with($e->getMessage(), 'eth_call rootAt'), 'HTTP 500: an RPC fault (' . str_replace("\n", ' ', $e->getMessage()) . ')');
     }
     check($calls() === ['http500', 'http500'], 'the batch, then the first index alone, and nothing more');
+
+    section('a uint out of the range it can have: an RPC fault, not a number');
+    // A tipIndex past PHP_INT_MAX was cast to PHP_INT_MAX, and the + 1 of the count made it a float:
+    // a TypeError, on which discovery does not rotate the endpoint. A height past
+    // checkpoints.block_id (int unsigned) failed its insert, a database error on every run.
+    $fault = static function (callable $read): string {
+        try {
+            return 'no error: ' . json_encode($read());
+        } catch (Throwable $e) {
+            return ($e instanceof EvmRpcException ? '' : get_class($e) . ': ') . $e->getMessage();
+        }
+    };
+    $anchorState([]);
+    check($evm->getCheckpointCount() === 4, 'tipIndex 3: four checkpoints');
+    foreach (['18446744073709551615', (string)PHP_INT_MAX] as $tip) {
+        $anchorState(['tip_index' => $tip]);
+        check(($got = $fault(fn() => $evm->getCheckpointCount())) === 'eth_call tipIndex: ' . $tip . ' is out of range',
+            'tipIndex ' . $tip . ': ' . $got);
+    }
+    $anchorState(['tip_index' => (string)(PHP_INT_MAX - 1)]);
+    check($evm->getCheckpointCount() === PHP_INT_MAX, 'tipIndex PHP_INT_MAX - 1: a count of PHP_INT_MAX');
+    $anchorState(['heights' => ['2' => '4294967295']]);
+    check($evm->getCheckpointAt(2) === ['root' => hash('sha256', 'root2'), 'block_id' => 4294967295],
+        'a height of 4294967295, the most checkpoints.block_id holds: taken');
+    foreach (['4294967296', '18446744073709551616'] as $height) {
+        $want = 'eth_call verifyRootValidity blockHeight: ' . $height . ' is out of range';
+        $anchorState(['heights' => ['2' => $height]]);
+        check(($got = $fault(fn() => $evm->getCheckpointAt(2))) === $want, 'getCheckpointAt(2), height ' . $height . ': ' . $got);
+        $anchorState(['heights' => ['2' => $height]]);
+        check(($got = $fault(fn() => $evm->getCheckpointsFrom(0, 10))) === $want &&
+            array_slice($calls(), 2) === [...$oneByOne(2, 2), 'single rootAt latest', 'single verifyRootValidity latest'],
+            'getCheckpointsFrom(0, 10), height ' . $height . ' at idx 2: the batch, then one at a time up to it: ' . $got);
+    }
+    $anchorState(['block_number' => '0x10000000000000000']);
+    check(($got = $fault(fn() => $evm->getBlockCount())) === 'eth_blockNumber: 18446744073709551616 is out of range',
+        'eth_blockNumber 2^64: ' . $got);
+    $anchorState([]);
+    check($evm->getBlockCount() === 128, 'eth_blockNumber 0x80: 128');
 
     section('at the pinned block');
     $anchorState([]);

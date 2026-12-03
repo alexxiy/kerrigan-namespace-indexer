@@ -54,6 +54,13 @@ class Evm
      */
     protected ?array $pinnedAt = null;
 
+    /**
+     * The highest Kerrigan height a checkpoint can carry: `checkpoints`.`block_id` is an int unsigned.
+     * The chain gets there in millennia, so a height past it is no answer an honest endpoint gives,
+     * and storing it failed the insert - a database error, which ended every run at the same
+     * checkpoint with the same endpoint in use.
+     */
+    protected const int MAX_HEIGHT = 4294967295;
 
     /**
      * @param array $networkInfo
@@ -249,7 +256,7 @@ class Evm
                 if ($err !== null) {
                     $this->handleRpcError($err);
                 }
-                $result = (int)$data->toString();
+                $result = self::uintToInt($data, 'eth_blockNumber');
             });
         } catch (Throwable $e) {
             // eth_blockNumber takes no input, so nothing about the call itself can be wrong: any
@@ -417,7 +424,10 @@ class Evm
             throw new EvmRpcException('eth_call tipIndex returned no value');
         }
 
-        return (int)$tip->toString() + 1;
+        // uintToInt(), not a cast: a tip past PHP_INT_MAX was read as PHP_INT_MAX, and the + 1 made
+        // it a float, a TypeError here. That is no EvmRpcException, so the endpoint was not rotated
+        // and every run asked it again. PHP_INT_MAX itself is refused for the same + 1.
+        return self::uintToInt($tip, 'eth_call tipIndex', PHP_INT_MAX - 1) + 1;
     }
 
     /**
@@ -556,7 +566,8 @@ class Evm
 
         return [
             'root' => self::normaliseRoot($raw),
-            'block_id' => (int)$blockHeight->toString(),
+            // See MAX_HEIGHT: a cast kept a height past PHP_INT_MAX as PHP_INT_MAX.
+            'block_id' => self::uintToInt($blockHeight, 'eth_call verifyRootValidity blockHeight', self::MAX_HEIGHT),
         ];
     }
 
@@ -679,8 +690,8 @@ class Evm
 
         return [
             'root' => self::normaliseRoot($root),
-            'block_id' => self::uintToInt($blockHeight, 'anchoredState blockHeight'),
-            'epoch' => self::uintToInt($epoch, 'anchoredState currentEpoch'),
+            'block_id' => self::uintToInt($blockHeight, 'eth_call anchoredState blockHeight'),
+            'epoch' => self::uintToInt($epoch, 'eth_call anchoredState currentEpoch'),
         ];
     }
 
@@ -727,23 +738,25 @@ class Evm
     }
 
     /**
-     * A uint the contract returned, as an int. A value past PHP_INT_MAX is no answer an honest
+     * A uint the endpoint returned, as an int. A value past PHP_INT_MAX is no answer an honest
      * endpoint gives (no epoch or height gets there), and (int) would not keep it: it is refused
-     * as an RPC fault rather than read as some other number.
+     * as an RPC fault rather than read as some other number. So is one past $max, where the value
+     * has a smaller range (see MAX_HEIGHT).
      *
      * @param mixed $value the decoded uint (a BigInteger)
-     * @param string $what for the message
+     * @param string $what the call and the field, for the message
+     * @param int $max the highest value taken
      * @return int
      * @throws EvmRpcException
      */
-    protected static function uintToInt(mixed $value, string $what): int
+    protected static function uintToInt(mixed $value, string $what, int $max = PHP_INT_MAX): int
     {
         $digits = (string)$value->toString();
-        if (!ctype_digit($digits) || filter_var($digits, FILTER_VALIDATE_INT) === false) {
-            throw new EvmRpcException('eth_call ' . $what . ': ' . substr($digits, 0, 40) . ' is out of range');
+        if (!ctype_digit($digits) || ($int = filter_var($digits, FILTER_VALIDATE_INT)) === false || $int > $max) {
+            throw new EvmRpcException($what . ': ' . substr($digits, 0, 40) . ' is out of range');
         }
 
-        return (int)$digits;
+        return $int;
     }
 }
 

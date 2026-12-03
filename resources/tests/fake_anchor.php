@@ -2,11 +2,13 @@
 
 // php -S router: a fake EVM endpoint serving the anchor contract's views, ABI-encoded with the
 // indexer's own web3.php. State in $FANCHOR_DIR/state.json:
-//   tip (int), epoch (int, or a decimal string past PHP_INT_MAX), invalid (list of idx), roots
-//   (idx => 64 hex; default: idx 0 zeros, otherwise sha256 of the idx), heights (idx => the block
-//   of its checkpoint; default: 1000 + 100 * idx), batch mode: ok | reverse
+//   tip (int), tip_index (what tipIndex answers; default: tip), block_number (what eth_blockNumber
+//   answers, a hex quantity; default: 0x80), epoch (int), invalid (list of idx), roots (idx => 64
+//   hex; default: idx 0 zeros, otherwise sha256 of the idx), heights (idx => the block of its
+//   checkpoint; default: 1000 + 100 * idx), batch mode: ok | reverse
 //   | unsupported | error1 | drop1 | badhex1 | http500 (every request, batch or not, answers HTTP
-//   500). Used by epoch_gate_test.php, api_test.php, prescan_test.php and evm_checkpoints_test.php.
+//   500). epoch, tip_index and the heights can also be decimal strings past PHP_INT_MAX. Used by
+//   epoch_gate_test.php, api_test.php, prescan_test.php and evm_checkpoints_test.php.
 // Every HTTP request is logged to $FANCHOR_DIR/calls as one line: "single <fn> <block>" or
 // "batch <n> <fn,...> <blocks>".
 require getenv('FANCHOR_VENDOR') . '/autoload.php';
@@ -32,7 +34,7 @@ foreach ($abi as $f) {
 $rootOf = static function (int $idx) use ($state): string {
     return $state['roots'][(string)$idx] ?? ($idx === 0 ? str_repeat('0', 64) : hash('sha256', 'root' . $idx));
 };
-$heightOf = static fn(int $idx): int => $state['heights'][(string)$idx] ?? 1000 + 100 * $idx;
+$heightOf = static fn(int $idx): int|string => $state['heights'][(string)$idx] ?? 1000 + 100 * $idx;
 
 $answer = static function (array $r) use (&$log, $bySelector, $ethabi, $state, $rootOf, $heightOf): array {
     $ok = static fn($result) => ['jsonrpc' => '2.0', 'id' => $r['id'] ?? null, 'result' => $result];
@@ -40,7 +42,7 @@ $answer = static function (array $r) use (&$log, $bySelector, $ethabi, $state, $
         case 'eth_getBlockByNumber':
             return $ok(['number' => '0x64', 'hash' => '0x' . str_repeat('1', 64)]);
         case 'eth_blockNumber':
-            return $ok('0x80');
+            return $ok($state['block_number'] ?? '0x80');
         case 'eth_call':
             $data = $r['params'][0]['data'];
             $f = $bySelector[substr($data, 0, 10)] ?? null;
@@ -59,7 +61,7 @@ $answer = static function (array $r) use (&$log, $bySelector, $ethabi, $state, $
                     }
                     return [false, 0];
                 })(),
-                'tipIndex' => [$tip],
+                'tipIndex' => [$state['tip_index'] ?? $tip],
                 'anchoredState' => ['0x' . $rootOf($tip), $heightOf($tip), $state['epoch']],
                 'currentRoot' => ['0x' . $rootOf($tip)],
                 'epoch' => [$state['epoch']],

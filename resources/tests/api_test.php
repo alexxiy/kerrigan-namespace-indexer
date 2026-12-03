@@ -8,13 +8,15 @@
 // given only when the two are of one state - the proofs' root is the root of the checkpoint the
 // rows were committed at. The sync commits the tree first and MySQL right after, so the tree ahead
 // of MySQL is what a lookup landing between the two commits sees; here it is held there, then
-// MySQL catches up; the proof it serves is the tree's, in hex. /v1.0/info: the anchored root it
-// caches is written whole, served for ANCHOR_CACHE_TTL_SEC and not past it, and read again when the
-// file holds no root; synced and checkpoints_behind against that root; the names counted once per
-// epoch and height; extended only for a JSON true. /v1.0/getRoot: the tree's root. The method is that
-// of the path as nginx matched it. /v1.0/checkpoints and /v1.0/history: a block height is an
-// integer or a string of digits, nothing else. The API connects as a user that may only read
-// (DB_CONFIG_API).
+// MySQL catches up; the proof it serves is the tree's, in hex. The reverse and owner lookups a page
+// at a time (count, after). /v1.0/history a page at a time (from_block_id, from_nonce), several
+// changes of a name in one block included; a body that is not a JSON object refused. /v1.0/info:
+// the anchored root it caches is written whole, served for ANCHOR_CACHE_TTL_SEC and not past it,
+// and read again when the file holds no root; synced and checkpoints_behind against that root; the
+// names counted once per epoch and height; extended only for a JSON true. /v1.0/getRoot: the tree's
+// root. The method is that of the path as nginx matched it. /v1.0/checkpoints and /v1.0/history: a
+// block height is an integer or a string of digits, nothing else. The API connects as a user that
+// may only read (DB_CONFIG_API).
 
 require __DIR__ . '/bootstrap.php';
 
@@ -44,13 +46,13 @@ $db->options(MYSQLI_OPT_INT_AND_FLOAT_NATIVE, true);
 [$dbHost, $dbPort] = explode(':', DB_CONFIG['host']);
 $db->real_connect($dbHost, DB_CONFIG['user'], DB_CONFIG['pass'], DB_CONFIG['db_name'], (int)$dbPort);
 
-/** One API call: the decoded answer and how long it took, in seconds. */
-$call = static function (string $path, ?array $body = null): array {
+/** One API call: the decoded answer and how long it took, in seconds. A string body is sent as it is. */
+$call = static function (string $path, array|string|null $body = null): array {
     $t = microtime(true);
     $raw = file_get_contents('http://127.0.0.1:' . API_PORT . $path, false, stream_context_create(['http' => [
         'method' => $body === null ? 'GET' : 'POST',
         'header' => 'Content-Type: application/json',
-        'content' => $body === null ? '' : json_encode($body),
+        'content' => $body === null ? '' : (is_string($body) ? $body : json_encode($body)),
         'ignore_errors' => true,
     ]]));
 
@@ -130,6 +132,64 @@ try {
         ($r['response']['proof_depth'] ?? null) === $proof['depth'] &&
         ($r['response']['proof_terminal'] ?? null) === $proof['terminal'], 'the proof is the tree\'s, in hex: siblings, depth, terminal');
 
+    section('/v1.0/resolve: the list lookups a page at a time');
+    $wrong = 'One or several params provided have wrong value';
+    $names = static fn(?array $r): array => array_column($r['response'] ?? [], 'domain_name');
+    foreach (['reverse/' . address(0), 'owner/' . $pk] as $list) {
+        [$r] = $call('/v1.0/resolve/' . $list, ['count' => 1]);
+        check($names($r) === ['alice.krgn'], $list . ', count 1: the first name');
+        [$r] = $call('/v1.0/resolve/' . $list, ['count' => 1, 'after' => 'alice.krgn']);
+        check($names($r) === ['bob.krgn'] && ($r['response'][0]['smt_root'] ?? '') === $root2,
+            $list . ', after alice.krgn: the next one, proved like the others');
+        [$r] = $call('/v1.0/resolve/' . $list, ['after' => 'bob.krgn']);
+        check(($r['response'] ?? null) === [], $list . ', after the last name: an empty page, not "not found"');
+        [$r] = $call('/v1.0/resolve/' . $list, ['count' => 0]);
+        check($names($r) === ['alice.krgn', 'bob.krgn'], $list . ', count 0: all of them (API_RESOLVE_MAX_COUNT)');
+        foreach (['Alice.krgn', 'alice', 5, ''] as $bad) {
+            [$r] = $call('/v1.0/resolve/' . $list, ['after' => $bad]);
+            check(($r['error']['error_message'] ?? '') === $wrong, $list . ', after ' . json_encode($bad) . ': refused');
+        }
+    }
+    [$r] = $call('/v1.0/resolve/alice.krgn', ['after' => 'zzz.krgn', 'count' => 1]);
+    check(($r['response']['domain_name'] ?? '') === 'alice.krgn', 'a name lookup: count and after do not apply');
+
+    section('/v1.0/history a page at a time: several changes of a name in one block');
+    // carol.krgn's history alone: three changes in block 300, one in 400, one in 500.
+    foreach ([[300, 10], [300, 11], [300, 12], [400, 13], [500, 14]] as [$block, $nonce]) {
+        $db->query("INSERT INTO domains_history (domain_name, domain_block_id, domain_ts, target_address, owner_pubkey,
+            domain_tx, op, nonce, price) VALUES ('carol.krgn', $block, $block, '" . address(0) . "', '$pk', '" .
+            hash('sha256', 'carol' . $nonce) . "', 'UPD', $nonce, 0)");
+    }
+    $page = static function (array $body) use ($call): array {
+        [$h] = $call('/v1.0/history/carol.krgn', $body + ['count' => 2]);
+        return array_map(static fn(array $row): array => [$row['domain_block_id'], $row['nonce']], $h['response'] ?? []);
+    };
+    check($page(['order' => 'asc']) === [[300, 10], [300, 11]], 'asc: the first two, both of block 300');
+    check($page(['order' => 'asc', 'from_block_id' => 300, 'from_nonce' => 11]) === [[300, 12], [400, 13]],
+        'after (300, 11): the third change of block 300, then block 400');
+    check($page(['order' => 'asc', 'from_block_id' => 400, 'from_nonce' => 13]) === [[500, 14]], 'after (400, 13): the last one');
+    check($page(['order' => 'asc', 'from_block_id' => 500, 'from_nonce' => 14]) === [], 'after the last one: none');
+    check($page(['order' => 'asc', 'from_block_id' => 300]) === [[400, 13], [500, 14]],
+        'from_block_id alone: after its whole block, as before (the rest of block 300 is what from_nonce is for)');
+    check($page(['order' => 'desc']) === [[500, 14], [400, 13]], 'desc: the newest two');
+    check($page(['order' => 'desc', 'from_block_id' => 400, 'from_nonce' => 13]) === [[300, 12], [300, 11]],
+        'desc after (400, 13): block 300, newest first');
+    check($page(['order' => 'desc', 'from_block_id' => 300, 'from_nonce' => 11]) === [[300, 10]], 'desc after (300, 11): the first change');
+    check($page(['order' => 'desc', 'from_block_id' => 300, 'from_nonce' => 10]) === [], 'desc after the first change: none');
+    foreach ([['from_nonce' => 11], ['from_block_id' => 0, 'from_nonce' => 11], ['from_block_id' => 300, 'from_nonce' => '11'],
+                 ['from_block_id' => 300, 'from_nonce' => -1], ['from_block_id' => 300, 'from_nonce' => 1.5],
+                 ['from_block_id' => 300, 'from_nonce' => null]] as $bad) {
+        [$h] = $call('/v1.0/history/carol.krgn', $bad);
+        check(($h['error']['error_message'] ?? '') === $wrong, json_encode($bad) . ': refused');
+    }
+    $errorLog = $logs . '/' . PROJECT_NAME . '-indexer-api.error.log';
+    @unlink($errorLog);
+    foreach (['5', 'null', '"x"', 'true'] as $body) {
+        [$h] = $call('/v1.0/history/carol.krgn', $body);
+        check(($h['error']['error_message'] ?? '') === $wrong, 'a body of ' . $body . ', not a JSON object: refused');
+    }
+    check(!is_file($errorLog), 'and nothing logged as an error of the API\'s: ' . substr((string)@file_get_contents($errorLog), 0, 200));
+
     section('/v1.0/info: the anchored root cache');
     $db->query("INSERT INTO rpc_list (chain_id, rpc_url, issue_ts) VALUES (56, 'http://127.0.0.1:" . ANCHOR_PORT . "/', 1)");
     $cache = $idx . '/resources/api_anchored_root_cache.txt';
@@ -192,7 +252,6 @@ try {
     check(isset($r['response']['anchored_smt_root']), 'the path before a query: /v1.0/info');
 
     section('/v1.0/checkpoints and /v1.0/history: a block height');
-    $wrong = 'One or several params provided have wrong value';
     foreach (['12abc', [1], -1, 1.5, true, '99999999999999999999', ' 100'] as $bad) {
         [$r] = $call('/v1.0/checkpoints', ['from_block' => $bad, 'order' => 'asc']);
         [$h] = $call('/v1.0/history/alice.krgn', ['from_block_id' => $bad, 'order' => 'asc']);
