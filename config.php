@@ -10,7 +10,7 @@ if (!is_file($releaseTypeFN = (__DIR__ . '/release_type'))) {
 $releaseTypeFN
     |> file_get_contents(...)
     |> trim(...)
-    |> (static fn($x) => define('RELEASE_TYPE', $x));
+    |> define('RELEASE_TYPE', ?);
 
 if (!is_file($releaseTypeFN = (__DIR__ . '/config/' . RELEASE_TYPE . '.inc.php'))) {
     echo 'release config is not found in ' . $releaseTypeFN;

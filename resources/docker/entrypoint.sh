@@ -293,7 +293,7 @@ fi
 
 # --- web + scheduler --------------------------------------------------------------------
 log "starting PHP-FPM"
-php-fpm8.5 --nodaemonize &
+php-fpm8.6 --nodaemonize &
 FPM_PID=$!
 
 log "starting cron"

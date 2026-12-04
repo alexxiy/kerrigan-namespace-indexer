@@ -37,7 +37,7 @@ RUN set -eux; \
     # Installing them beats --ignore-platform-reqs, which would defer a genuine mismatch
     # to runtime instead of catching it here.
     apt-get install -y --no-install-recommends \
-        php8.5-cli php8.5-mysql php8.5-bcmath php8.5-mbstring php8.5-xml php8.5-curl php8.5-gmp; \
+        php8.6-cli php8.6-mysql php8.6-bcmath php8.6-mbstring php8.6-xml php8.6-curl php8.6-gmp; \
     curl -fsSL https://getcomposer.org/installer -o /tmp/composer-setup.php; \
     # Checked against the installer's SHA-384 that Composer publishes on a second host
     # (composer.github.io), as its own install guide does: a download altered or cut short on
@@ -101,6 +101,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 # not a preference — MariaDB cannot import the schema as written.
 RUN set -eux; \
     apt-get update; \
+    # Debian's own fixes since the base image was cut: debian:13-slim is rebuilt about once a
+    # month, and trixie-security moves in between, so a release built today ships today's
+    # fixes. Done before the third-party repositories are added: only Debian's packages here.
+    apt-get upgrade -y; \
     apt-get install -y --no-install-recommends ca-certificates curl gnupg; \
     \
     # Each signing key is checked against the fingerprints its publisher gives (sury.org;
@@ -141,11 +145,11 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
         mysql-server \
-        # No php8.5-sodium: from 8.5 the Sury build compiles sodium INTO the binary, so
+        # No php8.6-sodium: from 8.5 on, the Sury build compiles sodium INTO the binary, so
         # no such package exists and asking for it fails the whole install. Verified
         # loaded, and sodium_crypto_sign_verify_detached exercised, at image build time.
-        php8.5-fpm php8.5-cli php8.5-mysql php8.5-bcmath \
-        php8.5-xml php8.5-mbstring php8.5-gmp php8.5-curl \
+        php8.6-fpm php8.6-cli php8.6-mysql php8.6-bcmath \
+        php8.6-xml php8.6-mbstring php8.6-gmp php8.6-curl \
         "nginx=${NGINX_VERSION}" \
         cron logrotate \
         gzip procps; \
@@ -160,14 +164,14 @@ RUN set -eux; \
     \
     # Assert the crypto the indexer cannot run without is actually present. Better to
     # fail the build than to ship an image that starts and then rejects every command.
-    php8.5 -r 'foreach (["sodium","mysqli","bcmath","mbstring","gmp","curl"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "missing extension: $e\n"); exit(1); } } $kp = sodium_crypto_sign_keypair(); $sig = sodium_crypto_sign_detached("x", sodium_crypto_sign_secretkey($kp)); exit(sodium_crypto_sign_verify_detached($sig, "x", sodium_crypto_sign_publickey($kp)) ? 0 : 1);'; \
+    php8.6 -r 'foreach (["sodium","mysqli","bcmath","mbstring","gmp","curl"] as $e) { if (!extension_loaded($e)) { fwrite(STDERR, "missing extension: $e\n"); exit(1); } } $kp = sodium_crypto_sign_keypair(); $sig = sodium_crypto_sign_detached("x", sodium_crypto_sign_secretkey($kp)); exit(sodium_crypto_sign_verify_detached($sig, "x", sodium_crypto_sign_publickey($kp)) ? 0 : 1);'; \
     \
     apt-get purge -y --auto-remove gnupg; \
     rm -rf /var/lib/apt/lists/* /var/lib/mysql /var/log/mysql /root/.gnupg; \
-    rm -f /etc/nginx/sites-enabled/default /etc/php/8.5/fpm/pool.d/www.conf
+    rm -f /etc/nginx/sites-enabled/default /etc/php/8.6/fpm/pool.d/www.conf
 
 COPY resources/docker/nginx.conf        /etc/nginx/nginx.conf
-COPY resources/docker/php-fpm.conf      /etc/php/8.5/fpm/pool.d/indexer.conf
+COPY resources/docker/php-fpm.conf      /etc/php/8.6/fpm/pool.d/indexer.conf
 COPY resources/docker/my.cnf            /etc/mysql/conf.d/zz-indexer.cnf
 COPY resources/docker/rr-proxy.toml     /etc/rr-proxy.toml
 COPY resources/docker/logrotate-indexer /etc/logrotate.d/indexer

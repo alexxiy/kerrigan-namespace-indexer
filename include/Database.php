@@ -380,7 +380,8 @@ class Database
                 implode(',', array_map($this->getQueryValue(...), $value)) . ')' . $ending;
         }
 
-        return ($compareSign === false ? '' : ' = ') . '\'' . mysqli_real_escape_string($this->dbLink['link'], $value) . '\'' . $ending;
+        // mysqli_quote_string() (PHP 8.6): escaped for the connection's charset and quoted, in one call.
+        return ($compareSign === false ? '' : ' = ') . mysqli_quote_string($this->dbLink['link'], $value) . $ending;
     }
 
     private function processWhere(string &$q, array $where = []): void

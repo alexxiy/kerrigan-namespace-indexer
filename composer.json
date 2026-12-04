@@ -24,12 +24,12 @@
         }
     ],
     "require": {
-        "php": ">=8.5",
+        "php": ">=8.6",
         "ext-mysqli": "*",
         "ext-sodium": "*",
         "ext-bcmath": "*",
         "ext-ctype": "*",
-        "guzzlehttp/guzzle": "^7.17.0",
+        "guzzlehttp/guzzle": "^7.17.1",
         "denpa/php-bitcoinrpc": "^2.2",
         "alexxiy/web3.php": "^0.4.1",
         "bitwasp/bech32": "^0.0.1",
@@ -39,12 +39,12 @@
         "simplito/elliptic-php": "^1.0.13"
     },
     "_comments": {
-        "php": ">=8.5: the code uses the pipe operator and array_first()/array_last(), both new in PHP 8.5, which the Docker image pins and production runs. Nothing of PHP 8.6 is used yet; the tests also pass on 8.6",
+        "php": ">=8.6: the code uses partial function application and mysqli_quote_string(), and the registrar clamp(), all new in PHP 8.6, which the Docker image pins and production runs (and the pipe operator and array_first()/array_last() of 8.5)",
         "web3p/ethereum-tx": "needed for the registrar; served from the alexxiy fork (vcs repositories win over Packagist), whose 0.4.4 declares the ArrayAccess return types PHP 8.1 and later ask for, on top of upstream's fixes since 0.4.3 and web3p/rlp 0.4.0. The registrar's transactions sign to the same bytes as with 0.4.3",
         "simplito/elliptic-php": "pulled in by web3p/ethereum-tx and web3p/ethereum-util; required here so that the alexxiy fork's 1.0.13 is what resolves: the JPoint constructor of 1.0.12 returns a value, which PHP 8.6 deprecates",
         "alexxiy/web3.php": "maintained fork of the abandoned web3p/web3.php (it 'replaces' that name): phpseclib 4 instead of 2.0, whose every release is blocked by security advisories, plus current react/guzzle versions. ^0.4.1: its RPC providers no longer call mb_ereg_replace(), which PHP 8.6 deprecates, on an RPC error answer",
         "web3p/ethereum-util": "pulled in by web3p/ethereum-tx, which requires this exact name; served from the alexxiy fork (vcs repositories win over Packagist) for the same phpseclib 2.0 -> 4 move. ^0.1.5 makes sure the fork, not upstream 0.1.4, is what resolves",
-        "guzzlehttp/guzzle": "^7.17.0 is the floor clear of security fixes: 7.16.4 to 7.17.0 keep proxy credentials out of cURL errors and reject malformed proxy URLs (GHSA-q8h8-pjjq-cq2h). Guzzle 8 is not an option yet: denpa/php-bitcoinrpc, irazasyed/telegram-bot-sdk and the web3.php fork require Guzzle 7, and ratchet/pawl (via web3.php) guzzlehttp/psr7 2.x"
+        "guzzlehttp/guzzle": "^7.17.1 is the floor clear of security fixes: 7.16.4 to 7.17.0 keep proxy credentials out of cURL errors and reject malformed proxy URLs (GHSA-q8h8-pjjq-cq2h), and 7.17.1 keeps the stream handler's proxy credentials from reaching tunneled origins (GHSA-fhrc-5gm6-wm85). Guzzle 8 is not an option yet: denpa/php-bitcoinrpc, irazasyed/telegram-bot-sdk and the web3.php fork require Guzzle 7, and ratchet/pawl (via web3.php) guzzlehttp/psr7 2.x"
     },
 
     "provide": {
