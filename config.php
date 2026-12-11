@@ -148,6 +148,10 @@ const COIN_MAX_REORG_DEPTH = 100;
 if (!defined('PRESCAN_MAX_SEC')) {
     define('PRESCAN_MAX_SEC', 240);
 }
+// The most blocks one sync run asks the node the hash of for history rows that have none
+// (fillBlockHashes()): the rows of a node set up before 1.5.0. Asked in one batch request, and a
+// long history is filled in over a few runs rather than holding up one.
+const FILL_BLOCK_HASHES_MAX = 500;
 
 const INDEXER_DB_TABLES = ['checkpoints', 'domains', 'domains_history', 'params', 'marketplace'];
 
@@ -203,6 +207,10 @@ const API_MAX_COUNT = 100;
 // Merkle proof from rr-proxy. A longer list is read in pages, each `after` the last name of the
 // one before (see api/v1.0/resolve.php).
 const API_RESOLVE_MAX_COUNT = 500;
+
+// The most names one search answers with: the name searched for, and the registered names it
+// begins (see api/v1.0/search.php).
+const API_SEARCH_MAX_NAMES = 10;
 
 // A resolve whose rows and proofs come from two sides of a sync commit (see api/v1.0/resolve.php)
 // is read again, up to this many times in all, this long apart: the tree and MySQL commit within

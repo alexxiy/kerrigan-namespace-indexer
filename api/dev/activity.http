@@ -1,0 +1,39 @@
+# Every change of every name, newest first.
+GET https://indexer.kerrigan-name.loc/v1.0/activity
+
+###
+
+# Only some operations, a page of 20.
+POST https://indexer.kerrigan-name.loc/v1.0/activity
+Content-Type: application/json
+
+{
+  "count": 20,
+  "op": ["REG", "BUY"]
+}
+
+###
+
+# The next page: the last row of the one before as the cursor.
+POST https://indexer.kerrigan-name.loc/v1.0/activity
+Content-Type: application/json
+
+{
+  "count": 20,
+  "from_block_id": 192375,
+  "from_nonce": 3,
+  "from_name": "bob.krgn"
+}
+
+###
+
+POST https://indexer.kerrigan-name.loc/v1.0/activity/name/bob.krgn
+#POST https://indexer.kerrigan-name.loc/v1.0/activity/owner/3757ee1a8b3f10353ca6edd47b66920392b02e323dca3f3edddb5de142079a53
+#POST https://indexer.kerrigan-name.loc/v1.0/activity/address/ks1npkydsxtk0gzhahlph73ryx7hxk7ee2wgsvvur4y8jrxrr7h5w95gjjzdk98ruxlnrajzyrkjgf
+#POST https://indexer.kerrigan-name.loc/v1.0/activity/block/192375
+#POST https://indexer.kerrigan-name.loc/v1.0/activity/tx/0000000000000000000000000000000000000000000000000000000000000000
+Content-Type: application/json
+
+{
+  "count": 10
+}

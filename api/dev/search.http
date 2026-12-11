@@ -1,0 +1,6 @@
+# A name, and the registered names it begins.
+GET https://indexer.kerrigan-name.loc/v1.0/search/bob
+#GET https://indexer.kerrigan-name.loc/v1.0/search/bob.krgn
+#GET https://indexer.kerrigan-name.loc/v1.0/search/192375
+#GET https://indexer.kerrigan-name.loc/v1.0/search/3757ee1a8b3f10353ca6edd47b66920392b02e323dca3f3edddb5de142079a53
+#GET https://indexer.kerrigan-name.loc/v1.0/search/ks1npkydsxtk0gzhahlph73ryx7hxk7ee2wgsvvur4y8jrxrr7h5w95gjjzdk98ruxlnrajzyrkjgf

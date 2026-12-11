@@ -54,9 +54,21 @@ DROP TABLE IF EXISTS `domains_history`;
 -- and nothing reads by block range. No release has had one. A node that has one (added by hand)
 -- gets it dropped by the Docker entrypoint, or by hand:
 -- ALTER TABLE `domains_history` DROP KEY `domain_block_id`;
+--
+-- 1.5.0 reads by block after all: /v1.0/activity lists the changes of every name newest first, and
+-- those of one block, and /v1.0/search looks a block up by its hash and a change by its
+-- transaction. `block_nonce` serves the first two: InnoDB puts the primary key's `domain_name` after
+-- its columns, so it holds every row once, in the order those answers page in. It also covers what
+-- a key of its own on `domain_block_id` would, which therefore stays dropped. `domain_block_hash` is
+-- the hash of the block the change was carried out in, as the sync read it. Rows from before the
+-- column hold '' until the sync fills them in from the node (fillBlockHashes()): no step of the
+-- operator's. Nodes created before 1.5.0 get the column and the keys from the Docker entrypoint, or
+-- by hand:
+-- ALTER TABLE `domains_history` ADD COLUMN `domain_block_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' AFTER `domain_block_id`, ADD KEY `block_nonce` (`domain_block_id`,`nonce`), ADD KEY `domain_block_hash` (`domain_block_hash`), ADD KEY `domain_tx` (`domain_tx`);
 CREATE TABLE `domains_history` (
   `domain_name` varchar(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `domain_block_id` int unsigned NOT NULL,
+  `domain_block_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '',
   `domain_ts` int unsigned NOT NULL,
   `target_address` varchar(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   `owner_pubkey` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -66,7 +78,10 @@ CREATE TABLE `domains_history` (
   `price` bigint unsigned NOT NULL,
   PRIMARY KEY (`domain_name`,`domain_block_id`,`nonce`) USING BTREE,
   KEY `target_address` (`target_address`) USING BTREE,
-  KEY `owner_pubkey` (`owner_pubkey`)
+  KEY `owner_pubkey` (`owner_pubkey`),
+  KEY `block_nonce` (`domain_block_id`,`nonce`),
+  KEY `domain_block_hash` (`domain_block_hash`),
+  KEY `domain_tx` (`domain_tx`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 --

@@ -453,6 +453,9 @@ try {
     // check the node is synced, the Registrar wallet exists (viewing key is imported)
     assertNodeIsGood($rpc);
 
+    // The block hashes of the history rows of a node set up before 1.5.0 (see fillBlockHashes()).
+    fillBlockHashes($rpc, $db);
+
     // syncing blockchain to the latest checkpoint, validating commands, update domains DB and SMT root
     if ($checkpoint['block_id'] > $params[PARAM_LAST_PROCESSED_COIN_BLOCK]) {
         logEvent(

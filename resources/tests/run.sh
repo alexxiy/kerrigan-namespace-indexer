@@ -60,6 +60,7 @@ mkdir -p "$T/logs/evm" && fresh_db && run env TEST_LOGS="$T/logs/evm" php "$HERE
 mkdir -p "$T/logs/node" && fresh_db && run env TEST_LOGS="$T/logs/node" php "$HERE/node_lag_test.php"
 fresh_db && run env TEST_TMP="$T" php "$HERE/epoch_gate_test.php"
 fresh_db && run env TEST_TMP="$T" php "$HERE/prescan_test.php"
+fresh_db && run env TEST_TMP="$T" php "$HERE/activity_test.php"
 
 if [ -n "${RR_PROXY:-}" ]; then
     mkdir -p "$T/rr/db"

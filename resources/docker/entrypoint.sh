@@ -249,6 +249,15 @@ if [ "$DOMAIN_BLOCK_KEY" != "0" ]; then
     log "dropping the unused domain_block_id key of domains_history"
     mysql --protocol=socket -u root "$DB_NAME" -e 'ALTER TABLE `domains_history` DROP KEY `domain_block_id`;'
 fi
+# 1.5.0: the hash of each change's block, and the keys /v1.0/activity and /v1.0/search read by
+# (see schema.sql). One ALTER, so a node has all of them or none. The rows already there hold ''
+# until the sync fills their hashes in from the node.
+DOMAIN_BLOCK_HASH_COLUMN=$(mysql --protocol=socket -u root -N -e \
+  "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = '${DB_NAME}' AND table_name = 'domains_history' AND column_name = 'domain_block_hash';")
+if [ "$DOMAIN_BLOCK_HASH_COLUMN" = "0" ]; then
+    log "adding the domain_block_hash column and the block_nonce, domain_block_hash and domain_tx keys to domains_history"
+    mysql --protocol=socket -u root "$DB_NAME" -e "ALTER TABLE \`domains_history\` ADD COLUMN \`domain_block_hash\` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT '' AFTER \`domain_block_id\`, ADD KEY \`block_nonce\` (\`domain_block_id\`,\`nonce\`), ADD KEY \`domain_block_hash\` (\`domain_block_hash\`), ADD KEY \`domain_tx\` (\`domain_tx\`);"
+fi
 
 # --- rr-proxy ---------------------------------------------------------------------------
 # create_if_missing is off in the shipped config so a lost volume fails loudly rather than

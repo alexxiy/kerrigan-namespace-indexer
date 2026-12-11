@@ -353,6 +353,16 @@ class Protocol
     }
 
     /**
+     * Every operation a command can carry (the `op` of a history row): what /v1.0/activity filters by.
+     *
+     * @return string[]
+     */
+    public static function getOps(): array
+    {
+        return self::OP_LIST;
+    }
+
+    /**
      * @param string $domainName
      * @return bool
      */

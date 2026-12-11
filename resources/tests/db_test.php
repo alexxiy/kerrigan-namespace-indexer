@@ -170,6 +170,15 @@ $idx = static fn(string $table, string $name): array => $q("SELECT NON_UNIQUE, C
 check(($idx('domains', 'domain_key')[0]['NON_UNIQUE'] ?? null) === 0, 'domains: a unique key on domain_key');
 check($idx('domains_history', 'domain_block_id') === [], 'domains_history: no key of its own on domain_block_id');
 check(($idx('checkpoints', 'smt_root')[0]['COLUMN_NAME'] ?? '') === 'smt_root', 'checkpoints: a key on smt_root');
+// What /v1.0/activity and /v1.0/search read by (1.5.0).
+$col = $q("SELECT COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLLATION_NAME FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'domains_history' AND column_name = 'domain_block_hash'")[0] ?? [];
+check($col === ['COLUMN_TYPE' => 'char(64)', 'IS_NULLABLE' => 'NO', 'COLUMN_DEFAULT' => '', 'COLLATION_NAME' => 'ascii_bin'],
+    'domains_history.domain_block_hash: char(64), ascii_bin, not null, \'\' by default');
+$keyColumns = static fn(string $name): array => array_column($q("SELECT COLUMN_NAME FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'domains_history' AND index_name = '$name' ORDER BY SEQ_IN_INDEX"), 'COLUMN_NAME');
+check($keyColumns('block_nonce') === ['domain_block_id', 'nonce'] && $keyColumns('domain_block_hash') === ['domain_block_hash'] &&
+    $keyColumns('domain_tx') === ['domain_tx'], 'domains_history: the keys block_nonce, domain_block_hash and domain_tx');
 
 section('Database inserts: one row, many rows, their ON DUPLICATE KEY UPDATE');
 $ins = new Database();
@@ -301,7 +310,9 @@ check($seen === [100, 101], 'both blocks scanned to the end');
 check(TestProtocol::pathHolders()[TestProtocol::treeKey('eee.krgn')] === 'eee.krgn', 'eee.krgn holds its path now');
 $row = BlockScanner::historyRow($commands[0]);
 check($row['domain_name'] === 'aaa.krgn' && $row['op'] === 'REG' && $row['domain_block_id'] === 100 &&
-    $row['domain_tx'] === 'aa01', 'the history row of the first');
+    $row['domain_block_hash'] === hash('sha256', 'block 100') && $row['domain_tx'] === 'aa01', 'the history row of the first, with its block\'s hash');
+check(array_column($commands, 'block_hash') === [hash('sha256', 'block 100'), hash('sha256', 'block 100'), hash('sha256', 'block 101')],
+    'each command with the hash of its block');
 
 section('BlockScanner: the blocks read make one chain');
 // $scan: the blocks scanned to the end, and the message scan() ended with ('' when it did not).

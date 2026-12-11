@@ -160,6 +160,28 @@ Every recorded state change for a domain, in block and nonce order, at most 500 
 
 * To read it page by page, send the last row of a page back as the cursor: its `domain_block_id` as `from_block_id` and its `nonce` as `from_nonce`. One block can hold several changes of a name, and a page can end among them: with `from_block_id` alone, the next page starts at the next block and skips the rest of that one.
 * `from_nonce` without `from_block_id`, or one that is not a non-negative integer, is the error `One or several params provided have wrong value`.
+* Each row has `domain_block_hash`, the hash of the block the change was carried out in (since 1.5.0; `null` until the sync fills it in, see `/v1.0/activity` below).
+
+### `GET /v1.0/activity`
+Every change of every name, newest first: what an explorer lists. Each row is a history row (the state the change left the name in) with the owner, address and price of the name before the change: `prev_owner_pubkey`, `prev_target_address` and `prev_price` (`null` for a `REG`). A `BUY` row's own `price` is 0, as the name is no longer for sale after it; the price paid is its `prev_price`.
+
+* `GET /v1.0/activity/name/{domain}`: the changes of a name.
+* `GET /v1.0/activity/owner/{pubkey}`: the changes that left a name with this key, and the `CHG` or `BUY` that took one from it.
+* `GET /v1.0/activity/address/{address}`: the changes that pointed a name at this address, and those that pointed one away from it.
+* `GET /v1.0/activity/block/{height or hash}`: the changes carried out in a block.
+* `GET /v1.0/activity/tx/{txid}`: the change a transaction carried out.
+* The rows come by block, then nonce, then name, all newest first, at most 100 at a time (50 by default). `POST` accepts `count`, `op` (a list of operations, such as `["REG", "BUY"]`) and a cursor. To read the next page, send the last row of a page back: its `domain_block_id`, `nonce` and `domain_name` as `from_block_id`, `from_nonce` and `from_name`. With `from_block_id` alone, the page starts at the block below it.
+* `domain_block_hash` is `null` in a row whose hash the sync has not filled in yet. A node updated from a release before 1.5.0 fills them in over its next sync runs, `FILL_BLOCK_HASHES_MAX` blocks a run. Until then, its older blocks are found by their height only.
+
+### `GET /v1.0/search/{text}`
+What a search box's text stands for. The answer is a list of matches, each a `type` and a `value`:
+
+* digits: `block`, with `block_id` and `operations`, the number of changes it carried out (0 too);
+* 64 hex digits: a block hash, a transaction and an owner key all look like that, so each one found is listed: `block`, `tx` (with its `domain_name`) and `owner`;
+* an address: `address`, with `exists` (whether a name ever pointed at it);
+* a name: `name`, with `exists`, then the registered names the text begins, in name order, up to `API_SEARCH_MAX_NAMES` (10) in all.
+
+The text is lowercased first. Text that matches nothing gets an empty list.
 
 Sample requests for every endpoint are kept as `.http` files in [`api/dev/`](api/dev/).
 
@@ -381,7 +403,7 @@ Use these standard commands from the directory containing your `docker-compose.y
 
 What the image already does, so the proxy does not need to:
 - **CORS**: every `/v1.0/*` answer carries `Access-Control-Allow-Origin: *`, and a preflight `OPTIONS` gets `204`, so a web wallet on any site can read it.
-- **List lookups**: `resolve/reverse` and `resolve/owner` (up to 500 names with proofs each) share one bucket for the whole node, 20 requests a second with bursts of 40; above that the answer is `429`. Name lookups are not limited.
+- **List lookups**: `resolve/reverse` and `resolve/owner` (up to 500 names with proofs each), and `activity/owner` and `activity/address` (which read every change of every name a key or an address ever had), share one bucket for the whole node, 20 requests a second with bursts of 40; above that the answer is `429`. Name lookups are not limited.
 
 Behind a proxy every request reaches the container from the proxy's address, so a per-client limit belongs in the proxy.
 

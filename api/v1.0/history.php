@@ -78,6 +78,11 @@ $out = [];
 if ($qr->num_rows !== 0) {
     while ($r = $qr->fetch_assoc()) {
         unset($r['domain_name']);
+        // null while the sync has not filled the hash in yet, as /v1.0/activity gives it (see
+        // fillBlockHashes()).
+        if ($r['domain_block_hash'] === '') {
+            $r['domain_block_hash'] = null;
+        }
         $out[] = $r;
     }
 }
