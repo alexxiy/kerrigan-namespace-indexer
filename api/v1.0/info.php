@@ -14,15 +14,24 @@ use Indexer\Protocol;
  * fallback: past the TTL this deliberately reports nothing instead of the last value it
  * holds, because an old root presented as the contract's current one is exactly the false
  * reassurance the anchored-root check exists to prevent.
+ *
+ * A root is served only under the checkpoints it was read under ($key, see anchoredRootKey()). A
+ * sync that stores checkpoints deletes the file (indexer.php), but a request that read the contract
+ * before them could still write its root after that, and set the state the sync moves to against
+ * the root from before them for up to ANCHOR_CACHE_TTL_SEC. Under the new checkpoints it is a miss.
+ *
+ * @param string $fileName
+ * @param string $key anchoredRootKey() of this request
+ * @return string|null
  */
-function getAnchoredRoot(string $fileName): ?string
+function getAnchoredRoot(string $fileName, string $key): ?string
 {
     clearstatcache(true, $fileName);
-    // A root is 64 hex characters, so anything else is a torn or corrupt file rather than a
-    // short value worth using - file_put_contents() truncates in place, so a reader can
-    // catch a writer mid-write. (The writer below now renames a whole file into place, so a
-    // torn one is no longer expected; a corrupt one still is not served.)
-    if (!is_file($fileName) || filesize($fileName) !== 64) {
+    // An entry is the key, a space and a root of 64 hex characters, so anything else is a torn
+    // or corrupt file rather than a short value worth using - file_put_contents() truncates in
+    // place, so a reader can catch a writer mid-write. (The writer below now renames a whole file
+    // into place, so a torn one is no longer expected; a corrupt one still is not served.)
+    if (!is_file($fileName) || filesize($fileName) !== strlen($key) + 65) {
         return null;
     }
 
@@ -35,9 +44,27 @@ function getAnchoredRoot(string $fileName): ?string
         return null;
     }
 
-    $root = file_get_contents($fileName);
+    $entry = file_get_contents($fileName);
+    if ($entry === false || !str_starts_with($entry, $key . ' ')) {
+        return null;
+    }
+    $root = substr($entry, strlen($key) + 1);
 
-    return ($root !== false && preg_match('/^[0-9a-f]{64}$/D', $root) === 1) ? $root : null;
+    return preg_match('/^[0-9a-f]{64}$/D', $root) === 1 ? $root : null;
+}
+
+/**
+ * What the anchored root a request reads is cached under (see getAnchoredRoot()): the epoch it is
+ * served under and the newest checkpoint stored, as the request read them ('-' for none yet). A
+ * checkpoint stored, or one rolled back, makes another key.
+ *
+ * @param array|null $lastCheckpoint the newest row of `checkpoints`
+ * @return string
+ */
+function anchoredRootKey(?array $lastCheckpoint): string
+{
+    return EVM_NETWORK['expected_epoch'] . ':' .
+        ($lastCheckpoint === null ? '-' : $lastCheckpoint['idx'] . ':' . $lastCheckpoint['smt_root']);
 }
 
 /**
@@ -139,7 +166,9 @@ $out['indexer_smt_root'] = $smt->getRootHex();
 
 $infoLockFile = __DIR__ . '/../../resources/api_info.lock';
 $anchoredRootCacheFile = ANCHORED_ROOT_CACHE_FILE;
-if (($out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile)) === null) {
+// Under the checkpoints this request read above (see getAnchoredRoot()).
+$anchoredRootKey = anchoredRootKey($out['last_checkpoint'] ?? null);
+if (($out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile, $anchoredRootKey)) === null) {
     if (LockFileUtils::setLock($infoLockFile)) {
         // Measured against the root the CONTRACT currently attests to, not against the newest
         // local checkpoint. Those two go stale together: if discovery stalls, both freeze and
@@ -156,9 +185,10 @@ if (($out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile)) === nu
             $evm->pinReadBlock();
             $out['anchored_smt_root'] = $evm->getCurrentRoot();
             // Written beside and renamed over, so a reader sees the old root or the new one, never
-            // part of one (a torn file read as no root: "not synced" for that request).
+            // part of one (a torn file read as no root: "not synced" for that request). With the
+            // checkpoints it was read under (see getAnchoredRoot()).
             $tmpFile = $anchoredRootCacheFile . '.' . getmypid() . '.tmp';
-            if (@file_put_contents($tmpFile, $out['anchored_smt_root']) === false ||
+            if (@file_put_contents($tmpFile, $anchoredRootKey . ' ' . $out['anchored_smt_root']) === false ||
                 !@rename($tmpFile, $anchoredRootCacheFile)) {
                 @unlink($tmpFile);
             }
@@ -176,7 +206,7 @@ if (($out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile)) === nu
         while (LockFileUtils::checkLock($infoLockFile) && microtime(true) < $waitUntil) {
             usleep(100_000);
         }
-        $out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile);
+        $out['anchored_smt_root'] = getAnchoredRoot($anchoredRootCacheFile, $anchoredRootKey);
     }
 }
 

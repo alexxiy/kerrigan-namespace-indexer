@@ -196,8 +196,11 @@ try {
     @unlink($cache);
     [$r] = $call('/v1.0/info');
     check(($r['response']['anchored_smt_root'] ?? '') === hash('sha256', 'root1'), 'the root the anchor names');
-    check(@file_get_contents($cache) === hash('sha256', 'root1') && glob($cache . '.*') === [],
-        'cached whole, nothing left beside it');
+    // What info keeps the root under: the epoch and the newest checkpoint (see anchoredRootKey()).
+    $cp = $db->query('SELECT idx, smt_root FROM checkpoints ORDER BY idx DESC LIMIT 1')->fetch_row();
+    $rootKey = '2:' . $cp[0] . ':' . $cp[1];
+    check(@file_get_contents($cache) === $rootKey . ' ' . hash('sha256', 'root1') && glob($cache . '.*') === [],
+        'cached whole, with the checkpoints it was read under, nothing left beside it');
 
     section('/v1.0/info: synced or behind, the names counted once per state, extended');
     // The anchor names the root of "root1": neither the tree's root nor the last checkpoint's.
@@ -228,10 +231,20 @@ try {
     [$r] = $call('/v1.0/info');
     check(($r['response']['anchored_smt_root'] ?? '') === $root2 && ($r['response']['indexer_synced'] ?? null) === true &&
         ($r['response']['checkpoints_behind'] ?? null) === false, 'ANCHOR_CACHE_TTL_SEC later: read again; synced, no checkpoint behind');
-    file_put_contents($cache, str_repeat('z', 64));
+    // A request that read the contract before the sync stored (or replaced) the newest checkpoint, and
+    // wrote its root after the sync deleted the file: the root from before, under other checkpoints.
+    file_put_contents($cache, '2:' . $cp[0] . ':' . str_repeat('1', 64) . ' ' . hash('sha256', 'root1'));
     [$r] = $call('/v1.0/info');
-    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && file_get_contents($cache) === $root2,
+    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && file_get_contents($cache) === $rootKey . ' ' . $root2,
+        'a root cached under other checkpoints than this request read: not served, read again and cached under these');
+    file_put_contents($cache, $rootKey . ' ' . str_repeat('z', 64));
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && file_get_contents($cache) === $rootKey . ' ' . $root2,
         'a cache file that holds no root: read again, and rewritten');
+    file_put_contents($cache, hash('sha256', 'root1'));
+    [$r] = $call('/v1.0/info');
+    check(($r['response']['anchored_smt_root'] ?? '') === $root2 && file_get_contents($cache) === $rootKey . ' ' . $root2,
+        'a root cached without the checkpoints it was read under (as before this release): read again, and rewritten');
     [$r] = $call('/v1.0/info', ['extended' => true]);
     check(($r['response']['registrar_address'] ?? '') === 'ks1testincomewallet' &&
         ($r['response']['registrar_viewing_key'] ?? '') === 'abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab', 'extended: the registrar\'s address and viewing key');

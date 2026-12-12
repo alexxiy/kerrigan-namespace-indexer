@@ -175,7 +175,8 @@ try {
         // it (see SyncProgress). Discovery over a slow EVM endpoint can take a while.
         LockFileUtils::refreshLock($watchdogLockFile);
         // The anchored root /v1.0/info cached is from before them: its next request reads the
-        // contract again (see ANCHORED_ROOT_CACHE_FILE). A file this run may not delete only ages out.
+        // contract again (see ANCHORED_ROOT_CACHE_FILE). A file this run may not delete is not served
+        // under them either, as it was not read under them.
         @unlink(ANCHORED_ROOT_CACHE_FILE);
     };
     try {
